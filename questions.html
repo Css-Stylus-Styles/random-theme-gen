@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Theme Extension, decisions and questions</title>
+<style>
+  :root {
+    font-family: var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, #222);
+    background: var(--color-background-primary, #fff);
+  }
+  body { margin: 0; padding: 20px; max-width: 720px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 22px 0 8px; }
+  p, li { font-size: 14px; line-height: 1.55; }
+  .meta { opacity: .72; font-size: 12px; }
+  .q { border: 1px solid var(--color-border-primary, #ccc); border-radius: 8px; padding: 12px; margin: 10px 0; }
+  .q b { display: block; margin-bottom: 6px; font-size: 14px; }
+  .opts label { display: inline-block; margin: 0 12px 6px 0; font-size: 13px; cursor: pointer; }
+  input[type=text] { width: 96%; padding: 6px; margin-top: 6px; font-size: 13px; }
+  button { padding: 8px 14px; font-size: 14px; cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>Theme Extension, decisions and questions</h1>
+<p class="meta">From what you said on 24 November 2026. Decisions are kept in decisions.md and checked before we build anything.</p>
+
+<h2>Decisions and ideas so far</h2>
+<p class="meta">The first three are firm rules. The last is the product idea, still open in places.</p>
+<ul>
+  <li>Build a Chrome extension that themes websites.</li>
+  <li>Minimal code, maximal output. Every single line of code properly audited, and the code must be minimal but do its job.</li>
+  <li>Everything goes in decisions.md, and we do not sway away from those decisions.</li>
+  <li>Visit a site, collect its color tokens, generate colors with your custom engine (code to come later), regenerate, and save a liked theme for one site or all sites. Possibly extrapolate to other sites. You can edit colors at any time.</li>
+</ul>
+
+<h2>Questions for you</h2>
+<p class="meta">Pick any options and add notes in the boxes, then press the button. No need to answer everything at once.</p>
+
+<div class="q">
+  <b>1. Where should the color tokens be read from?</b>
+  <div class="opts">
+    <label><input type="radio" name="q1" value="CSS variables (custom properties)"> CSS variables</label>
+    <label><input type="radio" name="q1" value="computed styles of elements"> Computed styles of elements</label>
+    <label><input type="radio" name="q1" value="rendered colors sampled from the page"> Rendered colors</label>
+    <label><input type="radio" name="q1" value="all of the above"> All of the above</label>
+  </div>
+  <input type="text" id="q1n" placeholder="Notes or another approach">
+</div>
+
+<div class="q">
+  <b>2. What should "save for a website" mean?</b>
+  <div class="opts">
+    <label><input type="radio" name="q2" value="exact page URL"> Exact page URL</label>
+    <label><input type="radio" name="q2" value="whole domain or origin"> Whole domain</label>
+    <label><input type="radio" name="q2" value="all websites (global theme)"> All websites</label>
+    <label><input type="radio" name="q2" value="all three, chosen at save time"> All three, chosen at save time</label>
+  </div>
+  <input type="text" id="q2n" placeholder="Notes">
+</div>
+
+<div class="q">
+  <b>3. How should a saved theme be applied to a page?</b>
+  <div class="opts">
+    <label><input type="radio" name="q3" value="inject a style tag overriding CSS variables"> Inject CSS variable overrides</label>
+    <label><input type="radio" name="q3" value="rewrite element inline styles"> Rewrite inline styles</label>
+    <label><input type="radio" name="q3" value="let the engine decide"> Let the engine decide</label>
+  </div>
+  <input type="text" id="q3n" placeholder="Notes">
+</div>
+
+<div class="q">
+  <b>4. What should "extrapolate to other websites" do?</b>
+  <div class="opts">
+    <label><input type="radio" name="q4" value="apply the same palette by matching token roles"> Same palette, matched to token roles</label>
+    <label><input type="radio" name="q4" value="generate a fresh palette from the new site using the same settings"> Fresh palette from the new site</label>
+    <label><input type="radio" name="q4" value="both options"> Both</label>
+  </div>
+  <input type="text" id="q4n" placeholder="Notes">
+</div>
+
+<div class="q">
+  <b>5. Where do you want the controls, and how do you trigger generate or regenerate?</b>
+  <div class="opts">
+    <label><input type="radio" name="q5" value="toolbar popup + button"> Toolbar popup with buttons</label>
+    <label><input type="radio" name="q5" value="side panel"> Side panel</label>
+    <label><input type="radio" name="q5" value="overlay on the page"> Overlay on the page</label>
+    <label><input type="checkbox" id="q5extra" value="also a keyboard shortcut"> Also a keyboard shortcut</label>
+  </div>
+  <input type="text" id="q5n" placeholder="Notes">
+</div>
+
+<div class="q">
+  <b>6. Where should saved themes live?</b>
+  <div class="opts">
+    <label><input type="radio" name="q6" value="local to this browser only"> Local to this browser only</label>
+    <label><input type="radio" name="q6" value="synced across devices"> Synced across devices</label>
+    <label><input type="checkbox" id="q6extra" value="also exportable to a file"> Also exportable to a file</label>
+  </div>
+  <input type="text" id="q6n" placeholder="Notes">
+</div>
+
+<p><button id="sendAnswers">Send my answers</button> <span class="meta" id="sendStatus">You can also just type the numbers and answers in chat.</span></p>
+<textarea id="fallback" readonly style="display:none;width:96%;height:160px;margin-top:8px;font-size:13px"></textarea>
+
+<script>
+  document.getElementById('sendAnswers').addEventListener('click', function () {
+    var lines = [];
+    for (var i = 1; i <= 6; i++) {
+      var picked = document.querySelector('input[name="q' + i + '"]:checked');
+      var note = document.getElementById('q' + i + 'n').value.trim();
+      var extra = document.getElementById('q' + i + 'extra');
+      var extraText = extra && extra.checked ? ' | ' + extra.value : '';
+      lines.push(i + '. ' + (picked ? picked.value : '(no choice)') + extraText + (note ? ' | ' + note : ''));
+    }
+    var out = 'My answers:\n' + lines.join('\n');
+    var status = document.getElementById('sendStatus');
+    if (typeof dusk !== 'undefined' && typeof dusk.send === 'function') {
+      dusk.send(out);
+      status.textContent = 'Sent.';
+    } else {
+      var box = document.getElementById('fallback');
+      box.value = out;
+      box.style.display = 'block';
+      box.focus();
+      box.select();
+      status.textContent = 'Copy the text below and paste it in chat.';
+    }
+  });
+</script>
+</body>
+</html>

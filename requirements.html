@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Theme Extension - Requirements</title>
+<style>
+  :root {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: #1f2430;
+    background: #f7f8fa;
+    line-height: 1.55;
+  }
+  body { margin: 0; padding: 32px 20px 60px; }
+  main { max-width: 820px; margin: 0 auto; }
+  h1 { font-size: 26px; margin: 0 0 6px; }
+  h2 { font-size: 18px; margin: 30px 0 10px; padding-bottom: 5px; border-bottom: 1px solid #d9dde5; }
+  h3 { font-size: 15px; margin: 20px 0 6px; }
+  p, li { font-size: 15px; }
+  .lead { color: #5a6272; margin-top: 0; }
+  .note { background: #eef2ff; border-left: 3px solid #5b6ee1; padding: 12px 14px; border-radius: 4px; }
+  ul { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  .flow { counter-reset: step; list-style: none; padding-left: 0; }
+  .flow li { counter-increment: step; padding: 6px 0 6px 34px; position: relative; }
+  .flow li::before {
+    content: counter(step);
+    position: absolute; left: 0; top: 6px;
+    width: 22px; height: 22px; border-radius: 50%;
+    background: #5b6ee1; color: #fff;
+    font-size: 12px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .fr { border: 1px solid #d9dde5; border-radius: 8px; padding: 14px 16px; margin: 12px 0; background: #fff; }
+  .fr h3 { margin-top: 0; color: #2f3a52; }
+  code { background: #eceff4; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  pre { background: #1f2430; color: #e7ebf3; padding: 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
+  pre code { background: none; padding: 0; color: inherit; }
+  .tag { font-size: 12px; color: #5a6272; font-weight: 600; }
+  .tag.new { color: #2f5fe0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Theme Extension</h1>
+  <p class="lead">Requirements, 28 November 2026</p>
+
+  <div class="note">
+    <strong>Why this page exists.</strong> This is the hand-off brief for a model that will live-code the extension. It turns the recorded decisions into buildable requirements. <code>decisions.md</code> is the source of truth; if the two ever disagree, that file wins and this one gets updated.
+  </div>
+
+  <h2>Product</h2>
+  <p>A Chrome extension that re-themes any website by overriding its color CSS variables, using the existing Custom Theme Builder engine merged in from the standalone demo. It is a simpler alternative to writing Stylus CSS by hand for every site, and should be usable by someone who does not write CSS.</p>
+
+  <h2>Constraints</h2>
+  <ul>
+    <li>Minimal code, maximal output. Every line must be justifiable and audited.</li>
+    <li>No backend, no accounts, no cloud sync.</li>
+    <li>Check <code>decisions.md</code> before building. Do not sway from it.</li>
+    <li>Zero engine deletions. Every existing builder feature and tuned slider stays intact.</li>
+  </ul>
+
+  <h2>Core flow</h2>
+  <ol class="flow">
+    <li>User visits a site.</li>
+    <li>Extension scans every CSS color variable on the page, global and component-level, with no hardcoded limit.</li>
+    <li>User maps tokens manually or visually where auto-mapping is not enough, and sets nicknames and categories.</li>
+    <li>User generates a Light or Dark theme with the merged engine. Light and Dark are never bundled together.</li>
+    <li>Colors apply live by injecting a &lt;style&gt; override with <code>!important</code> into <code>:root</code> and open Shadow DOM roots.</li>
+    <li>User remixes, shuffles and tunes from the popup, side panel or editor tab, all applying live to the active site.</li>
+    <li>User saves with one of four scopes: global, whole domain, subdomain, or a specific <code>/path</code>.</li>
+    <li>Themes export and import as clean JSON. No syncing.</li>
+  </ol>
+
+  <h2>Functional requirements</h2>
+
+  <div class="fr">
+    <h3>FR-1 Token collection</h3>
+    <ul>
+      <li>Scan every CSS color variable, both <code>:root</code> and component-level, with no hardcoded limit on how many tokens can be scanned or changed at once.</li>
+      <li>Keep only color values. Ignore variables that hold sizes, fonts or other non-colors.</li>
+      <li>Group duplicate token names.</li>
+      <li>Detect the original alpha on site variables and preserve it unless manually overridden.</li>
+      <li>Detect variables that point to other variables and surface them as auto-detected links in the Link Map.</li>
+      <li>Read raw CSS declarations and computed OKLCH so raw RGB channel variables (e.g. <code>--bg-rgb: 24, 24, 27</code>) and modern functions (<code>light-dark()</code>, <code>color-mix()</code>) are handled safely.</li>
+      <li>Re-scan automatically when a single-page app loads new stylesheets or switches views without a full reload.</li>
+      <li>On a site with genuinely zero CSS color variables, show a plain notice for now. Leave a hardcoded-color fallback for later.</li>
+      <li>Fetch external CDN stylesheets through the MV3 background service worker so CORS restrictions do not hide tokens.</li>
+      <li>Users can manually or visually select any scanned token, give it a custom nickname, and assign it to a category: Surfaces, Text, Actions, Borders, Accent, Status, or Uncategorized.</li>
+    </ul>
+  </div>
+
+  <div class="fr">
+    <h3>FR-2 Generation engine (merged Custom Theme Builder)</h3>
+    <ul>
+      <li>Merge <code>custom-theme-builder.js</code>, <code>generate-ux.js</code>, <code>builder-layout.js</code>, <code>custom-theme-builder.css</code> and <code>builder-docs.css</code> into the extension so the engine works on every site, not only the demo preview.</li>
+      <li>Zero engine deletions. Do not delete, simplify away or compromise any existing feature or tuned slider.</li>
+      <li>Preserve full OKLCH math, gamut safety (<code>gamutSafeCss</code>), and one-click conversion between OKLCH, HEX, RGB and HSL.</li>
+      <li>Preserve <code>generateCohesiveTheme</code>, <code>generateCreativeTheme</code> with all Creative rule toggles (split hues, vivid surfaces, flip polarity, wild status, readability contrast floors), Mutate, Any-color-anywhere, and Shuffle within theme.</li>
+      <li>Preserve all Shuffle modes: Full theme, Pastel (Light, Dark, Mix), Rich, Creative, and Autoplay.</li>
+      <li>Preserve Global Tuner, all 8 colour after-effects (contrast, separation, dehaze, vibrance, warmth, black point, white point, gamma), and token type scopes.</li>
+      <li>Preserve per-token locks and layer or group locks.</li>
+      <li>Preserve the Token Link Map (<code>auto</code>, <code>link:&lt;token&gt;</code>, <code>none</code>, <code>transparent</code>) and border cohesion.</li>
+      <li>Preserve the Smart Contrast WCAG guardrail.</li>
+      <li>Preserve 50-step undo and redo history.</li>
+      <li>Preserve presets, theme vault, and backup and restore.</li>
+      <li>Preserve scopes diagnostics: vectorscope, L/C scatter, contrast matrix, surface staircase.</li>
+      <li>Remove only the demo wrappers: <code>preview-templates.js</code> and <code>preview-templates.css</code>, plus the docs shell and rail (<code>docs.css</code>, <code>docs.js</code>, <code>rail-collapse.*</code>). The real live website replaces the fake previews.</li>
+      <li>Copy and bundle <code>UI Library/glass/</code> CSS and JS locally inside the extension so the visual design works under Manifest V3.</li>
+    </ul>
+  </div>
+
+  <div class="fr">
+    <h3>FR-3 Regeneration</h3>
+    <ul>
+      <li>Shuffle, regenerate and randomize from the popup, side panel and editor tab.</li>
+      <li>Full theme, Pastel (Light, Dark, Mix), Rich and Creative shuffle modes, plus Autoplay.</li>
+      <li>Shuffle within theme, Mutate, and Any-color-anywhere.</li>
+      <li>Presets, theme vault, backup and restore.</li>
+      <li>50-step undo and redo history.</li>
+      <li>Each generation produces a new result. The previous result stays available until replaced.</li>
+    </ul>
+  </div>
+
+  <div class="fr">
+    <h3>FR-4 Applying a theme</h3>
+    <ul>
+      <li>Inject a &lt;style&gt; override element that appends <code>!important</code> to every overridden CSS color token so inner site rules cannot leave parts of the page unthemed.</li>
+      <li>Apply to <code>:root</code> and open Shadow DOM roots, watching for newly attached roots with a MutationObserver.</li>
+      <li>Do not use inline-style rewriting or element-by-element styling as the main path.</li>
+      <li>Live applying everywhere: remixing or tuning from any surface writes through the engine's single seam to the active website.</li>
+    </ul>
+  </div>
+
+  <div class="fr">
+    <h3>FR-5 Saving and scopes</h3>
+    <ul>
+      <li>Four scope levels: Global (all websites), Whole domain (<code>google.com</code>), Subdomain (<code>docs.google.com</code>), and Specific <code>/path</code> (<code>google.com/aimode</code>).</li>
+      <li>At save time, ask which scope to target and allow the user to type or edit the <code>/path</code> manually.</li>
+      <li>Light and Dark themes are saved and viewed separately. Never bundle them as a pair.</li>
+      <li>A shared theme is stored separately for each scope that uses it. Do not build syncing between those copies.</li>
+    </ul>
+  </div>
+
+  <div class="fr">
+    <h3>FR-6 Extrapolation</h3>
+    <ul>
+      <li>User adds a domain, subdomain or path to reuse an existing theme there.</li>
+      <li>If the new site has tokens the theme does not cover, show a short notice: theme applied but not perfectly.</li>
+      <li>Offer manual entry for the missing colors.</li>
+      <li>Never apply a light OKLCH profile onto a dark site, or a dark profile onto a light site.</li>
+    </ul>
+  </div>
+
+  <div class="fr">
+    <h3>FR-7 Editing</h3>
+    <ul>
+      <li>Granular Editor Tab opens in a separate browser tab for deep token-by-token editing, including shuffle and regenerate, synced live to the active target website tab.</li>
+      <li>Per-token locks and layer or group locks.</li>
+      <li>Token Link Map: <code>auto</code>, <code>link:&lt;token&gt;</code>, <code>none</code>, <code>transparent</code>, plus border cohesion.</li>
+      <li>Global Tuner with all 8 colour after-effects and token type scopes.</li>
+      <li>Smart Contrast WCAG guardrail.</li>
+      <li>Nicknames and categories can be edited at any time, before or after saving.</li>
+    </ul>
+  </div>
+
+  <div class="fr">
+    <h3>FR-8 Controls and layout</h3>
+    <ul>
+      <li>Toolbar popup: current stats, applied themes, saved themes clearly separated into Light and Dark, plus basic shuffle and quick remix. The popup can expand and scroll for quick tweaks.</li>
+      <li>Side Panel: a sensible strip beside the live website for shuffle, tune, remix and hover-inspect. It applies live in real time and stays open when the page is clicked.</li>
+      <li>Granular Editor Tab: a separate tab for deep editing, synced live to the target website tab.</li>
+      <li>Call <code>chrome.sidePanel.open()</code> directly inside a synchronous user click gesture, with no <code>await</code> before it.</li>
+      <li>Use good judgment about what a person would want from these controls.</li>
+    </ul>
+  </div>
+
+  <div class="fr">
+    <h3>FR-9 Storage and portability</h3>
+    <ul>
+      <li>Replace <code>localStorage</code> from the standalone builder with <code>chrome.storage.local</code> so themes, links, locks, nicknames and categories persist across all sites.</li>
+      <li>Export to a file and import that file in another browser using clean JSON.</li>
+      <li>No syncing machinery, no backend, no cloud.</li>
+    </ul>
+  </div>
+
+  <div class="fr">
+    <h3>FR-10 Hover Inspector and token linking <span class="tag new">committed</span></h3>
+    <ul>
+      <li>Hovering over a page component such as a button highlights and displays its associated color tokens in a hover dialog box so the user can target them directly.</li>
+      <li>Users can link tokens together, for example a button border following the button text or background, using the existing Link Map system.</li>
+      <li>Showing where a color token is used across the page and across custom theme creation remains part of this feature.</li>
+    </ul>
+  </div>
+
+  <h2>Real-world and Manifest V3 technical requirements</h2>
+  <ul>
+    <li>Cross-origin CSS: fetch external CDN stylesheets (YouTube, GitHub, Reddit) through the MV3 background service worker so CORS restrictions do not hide color tokens.</li>
+    <li>Preserve opacity: detect original alpha on hover washes, overlays and translucent backdrops, and preserve it during generation and shuffling unless manually overridden.</li>
+    <li>Variable chains: detect variables that point to other variables and surface them as auto-detected links in the Link Map.</li>
+    <li>Shadow DOM: inject the <code>!important</code> override style into <code>:root</code> and open Shadow DOM roots, watching for newly attached roots with a MutationObserver.</li>
+    <li>Raw channel and modern formats: read raw CSS declarations and computed OKLCH so raw RGB channel variables and modern CSS functions are handled safely.</li>
+    <li>Storage migration: use <code>chrome.storage.local</code> for themes, links, locks, nicknames and categories, with clean JSON file export and import and zero backend sync.</li>
+    <li>Manifest V3 CSP: zero inline &lt;script&gt; tags or inline event handlers.</li>
+    <li>Call <code>chrome.sidePanel.open()</code> directly inside a synchronous user gesture, with no <code>await</code> before it.</li>
+    <li>Keep background state out of ephemeral service worker memory.</li>
+  </ul>
+
+  <h2>Data shape <span class="tag">a guide, not a fixed contract</span></h2>
+  <pre><code>{
+  "version": 2,
+  "themes": {
+    "global": {
+      "light": { "tokens": {}, "nicknames": {}, "categories": {}, "links": {}, "locked": [] },
+      "dark": { "tokens": {}, "nicknames": {}, "categories": {}, "links": {}, "locked": [] }
+    },
+    "byScope": {
+      "domain:google.com": {
+        "light": {
+          "tokens": { "--background": "oklch(...)", "--text": "oklch(...)" },
+          "nicknames": { "--background": "Page background" },
+          "categories": { "--background": "Surfaces" },
+          "links": { "--button-border": "link:--button-text" },
+          "locked": ["--text"]
+        },
+        "dark": {}
+      },
+      "subdomain:docs.google.com": {},
+      "path:google.com/aimode": {}
+    }
+  }
+}</code></pre>
+  <p>Shared themes are duplicated under each scope that uses them. Light and Dark entries are always separate.</p>
+
+  <h2>Technical defaults</h2>
+  <ul>
+    <li>Chrome extension, Manifest V3.</li>
+    <li>Content script scans page tokens and injects the override style.</li>
+    <li>Popup, side panel and editor tab are extension pages.</li>
+    <li><code>chrome.storage.local</code> for persistence, JSON file export and import for transfer.</li>
+    <li>No external services.</li>
+  </ul>
+
+  <h2>Open items, do not block starting</h2>
+  <ul>
+    <li>Overlapping scope precedence: proposed default is most specific wins (<code>/path</code> &gt; <code>subdomain</code> &gt; <code>domain</code> &gt; <code>global</code>). Awaiting bilal's explicit confirmation.</li>
+    <li>Multi-token category scaling: when a category has many site variables, proposed default spreads them smoothly across the generated lightness ramp based on original lightness, with manual slot pinning or override anytime. Awaiting confirmation.</li>
+    <li>Custom user-created category names: whether the 6 core engine categories plus Uncategorized are enough for V1, or whether users should also be able to create custom names such as "Sidebar" or "Video Player".</li>
+    <li>Build phasing: whether Hover Inspector ships inside Phase 1 or immediately after core V1 is working.</li>
+  </ul>
+</main>
+</body>
+</html>

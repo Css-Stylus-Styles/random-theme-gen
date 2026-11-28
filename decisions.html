@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Theme Extension - Decisions</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --card:#ffffff; --ink:#16181d; --muted:#5d6470;
+    --line:#e3e6eb; --accent:#2f5fe0; --accent-soft:#eaf0ff;
+    --open:#a15c00; --open-soft:#fff5e6; --open-line:#f0d9b0;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
+  .wrap{max-width:980px;margin:0 auto;padding:48px 24px 80px}
+  header h1{margin:0 0 6px;font-size:32px;letter-spacing:-.02em}
+  header p{margin:0;color:var(--muted)}
+  .summary{display:flex;gap:16px;flex-wrap:wrap;margin:32px 0 10px}
+  .stat{flex:1;min-width:210px;background:var(--card);border:1px solid var(--line);
+    border-radius:14px;padding:20px 22px}
+  .stat .num{font-size:40px;font-weight:700;line-height:1;letter-spacing:-.03em}
+  .stat .label{margin-top:8px;color:var(--muted);font-size:14px}
+  .stat.open .num{color:var(--open)}
+  .bar{height:12px;border-radius:999px;background:var(--open-soft);overflow:hidden;
+    border:1px solid var(--line);margin:6px 0 14px}
+  .bar i{display:block;height:100%;background:var(--accent);width:95.56%}
+  .method{color:var(--muted);font-size:13px;margin:0 0 40px}
+  h2{font-size:20px;margin:44px 0 16px;letter-spacing:-.01em}
+  h2 .count{font-size:14px;font-weight:600;color:var(--muted);background:var(--card);
+    border:1px solid var(--line);border-radius:999px;padding:3px 10px;vertical-align:middle;margin-left:8px}
+  .group{background:var(--card);border:1px solid var(--line);border-radius:14px;
+    padding:18px 22px;margin-bottom:14px}
+  .group h3{margin:0 0 10px;font-size:15px;color:var(--accent)}
+  .group.open h3{color:var(--open)}
+  .group ol,.group ul{margin:0;padding-left:22px}
+  .group li{margin:7px 0;color:#2b2f36}
+  .flag{display:inline-block;font-size:12px;color:var(--open);background:var(--open-soft);
+    border:1px solid var(--open-line);border-radius:999px;padding:2px 9px;margin-left:8px}
+  .flag.new{color:var(--accent);background:var(--accent-soft);border-color:#c9d8ff}
+  .note{font-size:13px;color:var(--muted);margin:10px 0 0}
+  footer{margin-top:56px;padding-top:20px;border-top:1px solid var(--line);
+    color:var(--muted);font-size:13px}
+  code{background:#eef0f4;border-radius:5px;padding:1px 5px;font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>Theme Extension - Decisions</h1>
+  <p>Source: decisions.md, updated 2026-11-28</p>
+</header>
+
+<div class="summary">
+  <div class="stat"><div class="num">86</div><div class="label">Decided and confirmed</div></div>
+  <div class="stat open"><div class="num">4</div><div class="label">Still left open</div></div>
+  <div class="stat"><div class="num">90</div><div class="label">Total recorded items</div></div>
+</div>
+<div class="bar" title="86 of 90 decided"><i></i></div>
+<p class="method">Counting rule: each bullet or standalone statement in decisions.md counts as one item. Items marked superseded on 2026-11-28 are still recorded, because they show what changed.</p>
+
+<h2>Decided <span class="count">86</span></h2>
+
+<div class="group">
+  <h3>Project goal</h3>
+  <ul><li>Build a Chrome extension that themes websites.</li></ul>
+</div>
+
+<div class="group">
+  <h3>Code standard</h3>
+  <ul><li>Write the minimal code that gets the maximal output. Every single line of code is properly audited. The code must be minimal but still do its job.</li></ul>
+</div>
+
+<div class="group">
+  <h3>Working process <span class="flag">8 items</span></h3>
+  <ol>
+    <li>bilal shares what we want to do over time.</li>
+    <li>All decisions are written to decisions.md.</li>
+    <li>We check this file before making anything so we do not sway away from the decisions.</li>
+    <li>Questions are asked and the answers inform the decisions recorded here. Clear, well-explained questions rather than shallow ones.</li>
+    <li>bilal knows some CSS architecture but not the deep CSS or web technology, so explanations must be in plain words and thorough.</li>
+    <li>bilal finds long essay-style answers hard to read. Keep replies short, plain and easy to scan.</li>
+    <li>bilal invited initial HTML mockups to make the ideas concrete.</li>
+    <li>bilal asked us to use good judgment about what a person would want from the controls.</li>
+  </ol>
+</div>
+
+<div class="group">
+  <h3>Product concept <span class="flag">direction agreed, details open in places</span></h3>
+  <ol>
+    <li>Go to a website and collect or inspect its color tokens.</li>
+    <li>A custom generation engine, whose design bilal will explain later, generates the colors. Superseded on 2026-11-28.</li>
+    <li>Hit generate to produce colors, and regenerate, shuffle or randomize whenever wanted.</li>
+    <li>Save a liked theme for one website, meaning the whole domain, or for all websites. Superseded on 2026-11-28.</li>
+    <li>Reuse a theme on other domains by adding the domain name.</li>
+    <li>bilal keeps creative liberty to edit colors directly at any time.</li>
+  </ol>
+</div>
+
+<div class="group">
+  <h3>Answers to the first round of questions <span class="flag">12 items</span></h3>
+  <ul>
+    <li><b>Save for a website:</b> means the whole domain, every page on that domain gets the theme.</li>
+    <li><b>How the theme is applied:</b> inject CSS variable overrides the way Stylus does, a much simpler alternative everyone can use.</li>
+    <li><b>Extrapolating:</b> adding another domain name makes the same theme apply to all pages of that domain.</li>
+    <li><b>Extrapolating:</b> if the new site has tokens the theme does not cover, show a simple notice and allow manually filling in the missing colors.</li>
+    <li><b>Controls:</b> toolbar popup shows stats, applied themes, available themes for this site, and a New Theme button. Superseded on 2026-11-28.</li>
+    <li><b>Controls:</b> New Theme opens a sidebar or side panel where the engine shuffles, regenerates and randomizes. Superseded on 2026-11-28.</li>
+    <li><b>Controls:</b> granular editing opens a larger options page taking about half the screen. Superseded on 2026-11-28.</li>
+    <li><b>Color:</b> work in OKLCH, one click converts the colors to RGB, HSL or another format.</li>
+    <li><b>Color:</b> engine design and code deferred. Superseded on 2026-11-28.</li>
+    <li><b>Export:</b> no complex syncing, export a file from one browser and import it in another.</li>
+    <li><b>Export:</b> clean widely acceptable format, likely JSON: domain, its color schemes, the global ones, the shared ones.</li>
+    <li><b>Export:</b> a shared theme is saved separately for each domain, duplicated, because tokens differ between sites.</li>
+  </ul>
+</div>
+
+<div class="group">
+  <h3>Token source and generation, confirmed</h3>
+  <ol>
+    <li>bilal confirmed he understands what color tokens are.</li>
+    <li>Token source: get the colors from the website itself.</li>
+    <li>Generation: produce colors randomly with rules, on the fly.</li>
+    <li>bilal wants to keep this simple and make it work.</li>
+  </ol>
+</div>
+
+<div class="group">
+  <h3>Previously open items, resolved on 2026-11-28 <span class="flag new">8 items</span></h3>
+  <ol>
+    <li>Read both global tokens and tokens on single parts of a page, grouped by name. Now confirmed.</li>
+    <li>Theme only the mode currently showing, leave light and dark both for later. Superseded by separate Light and Dark themes.</li>
+    <li>On a site with no tokens, show a message, leave a manual mode for later. Message confirmed, manual mode still for later.</li>
+    <li>Re-read tokens when a page changes without a full reload, as on YouTube. Now confirmed.</li>
+    <li>"Whole domain" means the exact site by default, with subdomains as an option. Superseded by four scope levels.</li>
+    <li>Details of token extraction: scan scope, light/dark mode, sites with no CSS variables. All resolved.</li>
+    <li>The full engine design and code: still to come from bilal. Resolved, the engine already exists and gets merged.</li>
+    <li>Element inspection and token usage map was an idea, not a decision. Promoted to a committed feature.</li>
+  </ol>
+</div>
+
+<div class="group">
+  <h3>Engine: merge the Custom Theme Builder <span class="flag new">14 items</span></h3>
+  <ol>
+    <li>Engine is no longer deferred. Merge `custom-theme-builder.js`, `generate-ux.js`, `builder-layout.js`, `custom-theme-builder.css` and `builder-docs.css` into the extension so it works on every website, not only the demo.</li>
+    <li>Zero engine deletions. Every existing feature and tuned slider stays intact.</li>
+    <li>Preserve OKLCH math, gamut safety (`gamutSafeCss`), and one-click OKLCH/HEX/RGB/HSL conversion.</li>
+    <li>Preserve `generateCohesiveTheme`, `generateCreativeTheme` with all Creative toggles, Mutate, Any-color-anywhere, and Shuffle within theme.</li>
+    <li>Preserve all Shuffle modes: Full theme, Pastel (Light, Dark, Mix), Rich, Creative, and Autoplay.</li>
+    <li>Preserve Global Tuner, all 8 after-effects, and token type scopes.</li>
+    <li>Preserve per-token locks and layer or group locks.</li>
+    <li>Preserve the Token Link Map (<code>auto</code>, <code>link:&lt;token&gt;</code>, <code>none</code>, <code>transparent</code>) and border cohesion.</li>
+    <li>Preserve the Smart Contrast WCAG guardrail.</li>
+    <li>Preserve 50-step undo and redo history.</li>
+    <li>Preserve presets, theme vault, and backup and restore.</li>
+    <li>Preserve scopes diagnostics: vectorscope, L/C scatter, contrast matrix, surface staircase.</li>
+    <li>Remove only demo wrappers: `preview-templates.js` / `.css` and the docs shell and rail (`docs.css`, `docs.js`, `rail-collapse.*`). The live site replaces the fake previews.</li>
+    <li>Copy and bundle `UI Library/glass/` CSS and JS locally inside the extension for Manifest V3.</li>
+  </ol>
+</div>
+
+<div class="group">
+  <h3>Controls and live layout <span class="flag new">4 items</span></h3>
+  <ol>
+    <li>Toolbar popup: stats, applied themes, saved themes split into Light and Dark, shuffle and quick remix. Expands and scrolls for tweaks.</li>
+    <li>Side Panel: a strip beside the live website for shuffle, tune, remix and hover-inspect. Applies live and stays open on page clicks.</li>
+    <li>Granular Editor Tab: a separate tab for deep token editing, including shuffle and regenerate, synced live to the target tab.</li>
+    <li>Live applying everywhere is mandatory, through the engine's single write seam.</li>
+  </ol>
+</div>
+
+<div class="group">
+  <h3>Light mode and Dark mode <span class="flag new">4 items</span></h3>
+  <ol>
+    <li>Light themes and Dark themes are completely separate.</li>
+    <li>Never bundle or auto-generate a Light plus Dark pair together.</li>
+    <li>Never apply a light OKLCH profile to a dark site, or a dark profile to a light site.</li>
+    <li>Users generate, save and view Light and Dark themes separately.</li>
+  </ol>
+</div>
+
+<div class="group">
+  <h3>Save scopes <span class="flag new">2 items</span></h3>
+  <ol>
+    <li>Four scope levels: Global, Whole domain, Subdomain, and Specific `/path`.</li>
+    <li>Ask which scope at save time and allow typing or editing the `/path` manually.</li>
+  </ol>
+</div>
+
+<div class="group">
+  <h3>Hover Inspector and token linking <span class="flag new">4 items</span></h3>
+  <ol>
+    <li>FR-10 is promoted from an optional idea to a committed feature.</li>
+    <li>Hovering a component highlights and shows its associated tokens in a hover dialog.</li>
+    <li>Users link tokens together via the Link Map, for example a button border following its text or background.</li>
+    <li>Showing where a token is used across the page and across custom theme creation stays in scope.</li>
+  </ol>
+</div>
+
+<div class="group">
+  <h3>Unlimited token scanning <span class="flag new">4 items</span></h3>
+  <ol>
+    <li>Scan every CSS color variable, global and component-level, with no hardcoded limit.</li>
+    <li>Group duplicate token names.</li>
+    <li>Re-scan automatically on single-page stylesheet loads or view switches without a full reload.</li>
+    <li>Zero-variable sites: plain notice for now, hardcoded-color fallback later.</li>
+  </ol>
+</div>
+
+<div class="group">
+  <h3>Cascade override <span class="flag new">1 item</span></h3>
+  <ul><li>Inject a &lt;style&gt; override with <code>!important</code> on every overridden color token, Stylus-style.</li></ul>
+</div>
+
+<div class="group">
+  <h3>Manual mapping, nicknames and categories <span class="flag new">4 items</span></h3>
+  <ol>
+    <li>Auto-mapping alone is not enough; real sites use messy, inconsistent variable names.</li>
+    <li>Users can manually or visually select any scanned token.</li>
+    <li>Users can give a token a custom nickname based on where and how it is used.</li>
+    <li>Users can assign a category: Surfaces, Text, Actions, Borders, Accent, Status, or Uncategorized.</li>
+  </ol>
+</div>
+
+<div class="group">
+  <h3>Real-world and Manifest V3 requirements <span class="flag new">9 items</span></h3>
+  <ol>
+    <li>CORS: fetch external CDN stylesheets through the MV3 background service worker.</li>
+    <li>Preserve alpha on hover washes, overlays and translucent backdrops unless manually overridden.</li>
+    <li>Surface `var(--...)` chains as auto-detected Link Map links.</li>
+    <li>Inject into `:root` and open Shadow DOM roots, watching new roots with a MutationObserver.</li>
+    <li>Read raw declarations and computed OKLCH for raw channel variables and `light-dark()` / `color-mix()`.</li>
+    <li>Replace `localStorage` with `chrome.storage.local`; keep JSON export and import and zero sync.</li>
+    <li>Strict MV3 CSP: zero inline scripts or inline event handlers.</li>
+    <li>Call `chrome.sidePanel.open()` inside a synchronous click gesture, with no `await` first.</li>
+    <li>Keep background state out of ephemeral service worker memory.</li>
+  </ol>
+</div>
+
+<h2>Still left open <span class="count">4</span></h2>
+
+<div class="group open">
+  <h3>Still open on 2026-11-28 <span class="flag">4 items</span></h3>
+  <ol>
+    <li>Overlapping scope precedence: proposed default is most specific wins (`/path` > `subdomain` > `domain` > `global`). Awaiting bilal's explicit confirmation.</li>
+    <li>Multi-token category scaling: proposed default spreads tokens across the lightness ramp by original lightness, with manual pinning. Awaiting confirmation.</li>
+    <li>Custom user-created category names: whether the 6 core categories plus Uncategorized are enough for V1, or whether custom names are needed.</li>
+    <li>Build phasing: whether Hover Inspector ships inside Phase 1 or immediately after core V1.</li>
+  </ol>
+</div>
+
+<footer>
+  History from 2026-11-24 and 2026-11-25 is kept in full. Superseded items stay counted because the counting rule counts recorded statements, not only current ones. If the 6 product concept items were counted as open, the split would be 80 decided and 10 open. Source: <code>decisions.md</code>.
+</footer>
+
+</div>
+</body>
+</html>

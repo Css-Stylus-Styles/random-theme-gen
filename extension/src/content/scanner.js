@@ -1,0 +1,1099 @@
+/**
+ * @file scanner.js
+ * Responsibility: Universal color capture for any website. Three passes feed one
+ * token list:
+ *
+ *   A. CSS custom properties (`--*`) across same-origin stylesheets,
+ *      CORS-protected external CDN stylesheets (fetched via the background
+ *      worker), open Shadow DOM roots, and inline style declarations.
+ *   B. Hardcoded stylesheet colors (`body { background: #fff }`, `a { color:
+ *      #0366d6 }`, `border-color: rgba(0,0,0,.1)`, `fill: #f00`) grouped into
+ *      synthesized tokens such as `--ntb-bg-ffffff` with the exact declaring
+ *      selectors kept as injection `bindings`.
+ *   C. Browser/plain-HTML defaults and inherited colors, captured as stable
+ *      `--ntb-base-*` tokens so a zero-variable page (personal blog, `github.io`,
+ *      Hacker News) is still fully themed.
+ *
+ * Public contract:
+ * - Exposes `window.__ChromaScanner`:
+ *   - `scanPageTokens()` -> Promise<{ tokens, siteMode, scannedSheets, externalSheets }>
+ *   - `detectSiteMode()` -> 'light' | 'dark'
+ * - Token shape is unchanged for real variables (`key`, `rawValue`,
+ *   `computedValue`, `formatKind`, `aliasTarget`, `originalOklch`, `selectors`,
+ *   `usedOn`) plus optional `sourceType` (`hardcoded` | `base-html`),
+ *   `virtualCategory`, and `bindings: [{ selector, property, at }]`.
+ * - Invariant: Zero hardcoded cap on real CSS-variable token count.
+ * - Invariant: Temporarily disables active overrides only synchronously inside
+ *   the measurement `try/finally` block so `originalOklch` always reflects the
+ *   site's true un-themed colors with zero visual flicker.
+ *
+ * Design notes:
+ * - Uses one reusable hidden offscreen probe element with `colorScheme` synced
+ *   to the declaring element so `light-dark()`, `color-mix()`, and `var()`
+ *   chains resolve accurately to live RGBA + OKLCH including alpha.
+ * - Uses a fault-tolerant CSS brace/string/comment tokenizer rather than naive
+ *   regexes so nested `@media` / `@layer` / `@supports` blocks parse reliably.
+ */
+
+(function () {
+  'use strict';
+
+  if (window.__ChromaScanner) return;
+
+  const MSG_FETCH_CSS = 'CS_FETCH_CSS';
+  const OVERRIDE_STYLE_ID = 'chroma-studio-override';
+  const BINDINGS_STYLE_ID = 'chroma-studio-bindings';
+  const INSPECTOR_HOST_ID = 'chroma-inspector-host';
+
+  // Safety valves so a giant design system can never freeze the page or blow up
+  // the message/storage payload. Real-world pages need far fewer than these.
+  const MAX_VIRTUAL_TOKENS = 200;
+  const MAX_HARDCODED_VALUES = 400;
+  const MAX_BINDINGS_PER_TOKEN = 64;
+  const MAX_SELECTORS_PER_TOKEN = 40;
+  // Keeps the message/storage payload bounded on very large design systems.
+  const MAX_TOTAL_BINDINGS = 900;
+
+  // ---- Color math (local copy for classic content-script isolation) ----
+  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+  const srgbInv = (v) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+
+  function rgbToOklch(r, g, b, a = 1) {
+    const lr = srgbInv(r / 255);
+    const lg = srgbInv(g / 255);
+    const lb = srgbInv(b / 255);
+    const l_ = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb;
+    const m_ = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb;
+    const s_ = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb;
+    const l3 = Math.cbrt(l_);
+    const m3 = Math.cbrt(m_);
+    const s3 = Math.cbrt(s_);
+    const l = 0.2104542553 * l3 + 0.7936177850 * m3 - 0.0040720468 * s3;
+    const okA = 1.9779984951 * l3 - 2.4285922050 * m3 + 0.4505937099 * s3;
+    const okB = 0.0259040371 * l3 + 0.7827717662 * m3 - 0.8086757660 * s3;
+    let h = (Math.atan2(okB, okA) * 180) / Math.PI;
+    if (h < 0) h += 360;
+    return {
+      l: Math.round(clamp(l, 0, 1) * 10000) / 10000,
+      c: Math.round(Math.max(0, Math.sqrt(okA * okA + okB * okB)) * 10000) / 10000,
+      h: Math.round(h * 10) / 10,
+      a: Math.round(clamp(a, 0, 1) * 1000) / 1000,
+    };
+  }
+
+  function parseComputedCssColor(str) {
+    if (!str || typeof str !== 'string') return null;
+    const s = str.trim();
+    const rgbMatch = /^rgba?\((.+)\)$/i.exec(s);
+    if (rgbMatch) {
+      const [main, slash] = rgbMatch[1].split('/');
+      const nums = main.trim().split(/[\s,]+/).filter(Boolean);
+      if (nums.length >= 3) {
+        const r = parseFloat(nums[0]);
+        const g = parseFloat(nums[1]);
+        const b = parseFloat(nums[2]);
+        const aRaw = slash != null ? slash.trim() : nums[3];
+        const a = aRaw != null ? (aRaw.endsWith('%') ? parseFloat(aRaw) / 100 : parseFloat(aRaw)) : 1;
+        if ([r, g, b, a].every(Number.isFinite)) return { r, g, b, a };
+      }
+    }
+    const srgbMatch = /^color\(\s*srgb\s+([^)]+)\)$/i.exec(s);
+    if (srgbMatch) {
+      const [main, slash] = srgbMatch[1].split('/');
+      const nums = main.trim().split(/\s+/);
+      if (nums.length >= 3) {
+        const r = clamp(parseFloat(nums[0]) * 255, 0, 255);
+        const g = clamp(parseFloat(nums[1]) * 255, 0, 255);
+        const b = clamp(parseFloat(nums[2]) * 255, 0, 255);
+        const a = slash != null ? parseFloat(slash) : 1;
+        if ([r, g, b, a].every(Number.isFinite)) return { r, g, b, a };
+      }
+    }
+    return null;
+  }
+
+  function srgbLuminance({ r, g, b }) {
+    const f = (v) => {
+      const n = v / 255;
+      return n <= 0.03928 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  }
+
+  function detectSiteMode() {
+    const styleEls = [OVERRIDE_STYLE_ID, BINDINGS_STYLE_ID]
+      .map((id) => document.getElementById(id))
+      .filter(Boolean);
+    const prevDisabled = styleEls.map((el) => el.disabled);
+    styleEls.forEach((el) => {
+      el.disabled = true;
+    });
+
+    try {
+      const targets = [document.body, document.documentElement].filter(Boolean);
+      for (const el of targets) {
+        const cs = getComputedStyle(el);
+        const bg = parseComputedCssColor(cs.backgroundColor);
+        if (bg && bg.a > 0.15) {
+          return srgbLuminance(bg) >= 0.35 ? 'light' : 'dark';
+        }
+      }
+      // Fallback: inspect text color luminance (dark text -> light page, light text -> dark page)
+      if (document.body) {
+        const fg = parseComputedCssColor(getComputedStyle(document.body).color);
+        if (fg && fg.a > 0.2) {
+          return srgbLuminance(fg) >= 0.45 ? 'dark' : 'light';
+        }
+      }
+      // Fallback: explicit HTML theme attributes & color-scheme
+      const html = document.documentElement;
+      if (html) {
+        if (html.hasAttribute('dark')) return 'dark';
+        const attr = (
+          html.getAttribute('data-color-mode') ||
+          html.getAttribute('data-theme') ||
+          html.getAttribute('data-bs-theme') ||
+          ''
+        ).toLowerCase();
+        if (attr === 'dark' || attr === 'night') return 'dark';
+        if (attr === 'light' || attr === 'day') return 'light';
+        const csScheme = (getComputedStyle(html).colorScheme || '').toLowerCase();
+        if (csScheme === 'dark') return 'dark';
+        if (csScheme === 'light') return 'light';
+      }
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    } finally {
+      styleEls.forEach((el, i) => {
+        el.disabled = prevDisabled[i];
+      });
+    }
+  }
+
+  // ---- Fault-tolerant CSS parser for cross-origin text & inline styles ----
+  function stripCssComments(css) {
+    let out = '';
+    let i = 0;
+    const n = css.length;
+    while (i < n) {
+      const ch = css[i];
+      if (ch === '"' || ch === "'") {
+        const q = ch;
+        out += ch;
+        i++;
+        while (i < n) {
+          out += css[i];
+          if (css[i] === '\\' && i + 1 < n) {
+            out += css[i + 1];
+            i += 2;
+            continue;
+          }
+          if (css[i] === q) {
+            i++;
+            break;
+          }
+          i++;
+        }
+      } else if (ch === '/' && css[i + 1] === '*') {
+        i += 2;
+        while (i < n && !(css[i] === '*' && css[i + 1] === '/')) i++;
+        i += 2;
+      } else {
+        out += ch;
+        i++;
+      }
+    }
+    return out;
+  }
+
+  function splitDeclarations(blockBody) {
+    const decls = [];
+    let cur = '';
+    let depth = 0;
+    let quote = null;
+    for (let i = 0; i < blockBody.length; i++) {
+      const ch = blockBody[i];
+      if (quote) {
+        cur += ch;
+        if (ch === '\\' && i + 1 < blockBody.length) {
+          cur += blockBody[i + 1];
+          i++;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        cur += ch;
+        continue;
+      }
+      if (ch === '(') depth++;
+      else if (ch === ')' && depth > 0) depth--;
+      if (ch === ';' && depth === 0) {
+        if (cur.trim()) decls.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) decls.push(cur.trim());
+    return decls;
+  }
+
+  function extractVarRefs(val) {
+    const refs = [];
+    const re = /var\(\s*(--[\w-]+)/g;
+    let m;
+    while ((m = re.exec(val)) !== null) refs.push(m[1]);
+    return refs;
+  }
+
+  function parseCssTextIntoMap(cssText, candidates, usageMap, hardcoded = null) {
+    const clean = stripCssComments(cssText);
+    const n = clean.length;
+    let i = 0;
+    const stack = []; // { header: string, isAt: boolean, skip: boolean, declBuf: string }
+
+    const flushDecls = (selector, body, atStack) => {
+      if (!body || !selector) return;
+      const decls = splitDeclarations(body);
+      for (const d of decls) {
+        const colon = d.indexOf(':');
+        if (colon === -1) continue;
+        const prop = d.slice(0, colon).trim();
+        const val = d.slice(colon + 1).trim();
+        if (!prop || !val) continue;
+        if (prop.startsWith('--')) {
+          recordCandidate(candidates, prop, val, selector);
+        } else if (val.includes('var(--')) {
+          const refs = extractVarRefs(val);
+          for (const ref of refs) {
+            if (!usageMap.has(ref)) usageMap.set(ref, new Set());
+            usageMap.get(ref).add(prop.toLowerCase());
+          }
+        } else {
+          recordHardcoded(hardcoded, selector, prop, val, atStack);
+        }
+      }
+    };
+
+    let buf = '';
+    let quote = null;
+    while (i < n) {
+      const ch = clean[i];
+      if (quote) {
+        buf += ch;
+        if (ch === '\\' && i + 1 < n) {
+          buf += clean[i + 1];
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i++;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        buf += ch;
+        i++;
+        continue;
+      }
+      if (ch === '{') {
+        const header = buf.trim();
+        buf = '';
+        const isAt = header.startsWith('@');
+        const skip = /^@(keyframes|-webkit-keyframes|font-face|page|property)\b/i.test(header);
+        stack.push({ header, isAt, skip, declBuf: '' });
+      } else if (ch === '}') {
+        const frame = stack.pop();
+        const body = (frame ? frame.declBuf : '') + buf;
+        buf = '';
+        if (frame && !frame.skip && !frame.isAt) {
+          // Find effective selector (if CSS nesting is used, combine parent non-@ selectors)
+          const outerSel = stack
+            .filter((s) => !s.isAt && s.header)
+            .map((s) => s.header)
+            .join(' ');
+          const effectiveSel = outerSel ? `${outerSel} ${frame.header}` : frame.header;
+          const atStack = stack
+            .filter((s) => s.isAt && !s.skip && s.header)
+            .map((s) => atRuleFromHeader(s.header))
+            .filter(Boolean);
+          flushDecls(effectiveSel, body, atStack);
+        }
+      } else if (ch === ';' && stack.length > 0) {
+        const top = stack[stack.length - 1];
+        if (!top.skip && !top.isAt) {
+          top.declBuf += buf + ';';
+        }
+        buf = '';
+      } else {
+        buf += ch;
+      }
+      i++;
+    }
+  }
+
+  function recordCandidate(candidates, key, rawValue, selector) {
+    if (!key || !key.startsWith('--')) return;
+    if (!candidates.has(key)) {
+      candidates.set(key, {
+        key,
+        rawValues: [],
+        selectors: new Set(),
+      });
+    }
+    const entry = candidates.get(key);
+    if (rawValue && !entry.rawValues.includes(rawValue)) entry.rawValues.push(rawValue);
+    if (selector) {
+      // Split comma-separated selectors cleanly, keeping reasonable length
+      selector.split(',').forEach((s) => {
+        const trimmed = s.trim();
+        if (trimmed && trimmed.length <= 240) entry.selectors.add(trimmed);
+      });
+    }
+  }
+
+  /**
+   * Walk a live CSSRuleList. `hardcoded` is `null` inside Shadow DOM roots,
+   * because a shadow-tree selector re-emitted into the document sheet would match
+   * the wrong elements (or nothing at all).
+   */
+  function walkCssRuleList(rules, candidates, usageMap, hardcoded = null, atStack = []) {
+    if (!rules) return;
+    for (let i = 0; i < rules.length; i++) {
+      const r = rules[i];
+      if (r.type === 1 && r.style) {
+        // CSSStyleRule
+        const sel = r.selectorText || ':root';
+        const st = r.style;
+        for (let j = 0; j < st.length; j++) {
+          const prop = st[j];
+          const val = st.getPropertyValue(prop).trim();
+          if (!val) continue;
+          if (prop.startsWith('--')) {
+            recordCandidate(candidates, prop, val, sel);
+          } else if (val.includes('var(--')) {
+            for (const ref of extractVarRefs(val)) {
+              if (!usageMap.has(ref)) usageMap.set(ref, new Set());
+              usageMap.get(ref).add(prop.toLowerCase());
+            }
+          } else {
+            recordHardcoded(hardcoded, sel, prop, val, atStack);
+          }
+        }
+      } else if (r.cssRules) {
+        // @media, @supports, @layer, @container, etc.
+        const at = atRuleForRule(r);
+        walkCssRuleList(r.cssRules, candidates, usageMap, hardcoded, at ? [...atStack, at] : atStack);
+      }
+    }
+  }
+
+  // ---- Color filtering & format detection ----
+  const RE_VAR_REF = /^var\(\s*(--[\w-]+)(?:\s*,[\s\S]+)?\)$/;
+  const RE_RGB_CHANNELS = /^\s*(\d{1,3}(?:\.\d+)?)\s*(?:,|\s)\s*(\d{1,3}(?:\.\d+)?)\s*(?:,|\s)\s*(\d{1,3}(?:\.\d+)?)(?:\s*\/\s*[\d.%]+)?\s*$/;
+  const RE_HSL_CHANNELS = /^\s*(-?\d+(?:\.\d+)?(?:deg|rad|turn)?)\s*(?:,|\s)\s*(\d+(?:\.\d+)?)%\s*(?:,|\s)\s*(\d+(?:\.\d+)?)%(?:\s*\/\s*[\d.%]+)?\s*$/;
+  const RE_DISQUALIFY = /(gradient\(|url\(|px\b|rem\b|em\b|vh\b|vw\b|vmin\b|vmax\b|ch\b|ex\b|ms\b|\d+s\b|calc\(|clamp\(|min\(|max\(|cubic-bezier|steps\(|^\s*["']|^\s*\d+(\.\d+)?\s*$)/i;
+
+  function detectFormatKind(rawValue, usedOn) {
+    const v = String(rawValue || '').trim();
+    if (!v) return null;
+    if (/^(none|inherit|initial|unset|revert|revert-layer|auto|normal|currentcolor)$/i.test(v)) return null;
+
+    const varMatch = RE_VAR_REF.exec(v);
+    if (varMatch) return { formatKind: 'var-ref', aliasTarget: varMatch[1] };
+
+    // Reject multi-part values like box-shadows ("0 2px 4px rgba(...)") or borders ("1px solid #000")
+    if (RE_DISQUALIFY.test(v)) return null;
+
+    const hslMatch = RE_HSL_CHANNELS.exec(v);
+    if (hslMatch) {
+      const sat = parseFloat(hslMatch[2]);
+      const lit = parseFloat(hslMatch[3]);
+      if (sat >= 0 && sat <= 100 && lit >= 0 && lit <= 100) {
+        return { formatKind: 'hsl-channels', aliasTarget: null };
+      }
+    }
+
+    const rgbMatch = RE_RGB_CHANNELS.exec(v);
+    if (rgbMatch) {
+      const r = parseFloat(rgbMatch[1]);
+      const g = parseFloat(rgbMatch[2]);
+      const b = parseFloat(rgbMatch[3]);
+      const nonColorProps = ['padding', 'margin', 'gap', 'grid', 'flex', 'z-index', 'font-weight', 'line-height', 'scale', 'aspect'];
+      const usedNonColor = (usedOn || []).length > 0 && (usedOn || []).every((p) => nonColorProps.some((nc) => p.includes(nc)));
+      if (!usedNonColor && r <= 255 && g <= 255 && b <= 255) {
+        return { formatKind: 'rgb-channels', aliasTarget: null };
+      }
+      return null;
+    }
+
+    // Standard color expression (must not have whitespace outside parentheses unless simple color-mix / light-dark)
+    if (
+      v.startsWith('#') ||
+      /^(rgb|rgba|hsl|hsla|oklch|oklab|lch|lab|hwb|color|color-mix|light-dark)\(/i.test(v) ||
+      /^[a-z]{3,24}$/i.test(v)
+    ) {
+      return { formatKind: 'color', aliasTarget: null };
+    }
+
+    // Also allow CSS var() wrapped expressions like `rgb(var(--x))` or `rgba(var(--x), 0.5)`?
+    // Those reference another variable; if a token is itself `rgba(var(--base), 0.2)`,
+    // probe it as `'color'`!
+    if (/^(rgb|rgba|hsl|hsla|oklch|color-mix|light-dark)\(/i.test(v)) {
+      return { formatKind: 'color', aliasTarget: null };
+    }
+
+    return null;
+  }
+
+  // ---- Virtual page tokens (hardcoded CSS colors + browser/HTML defaults) ----
+
+  /** Map an at-rule block header (`@media (min-width: 40em)`) to a nestable prelude. */
+  function atRuleFromHeader(header) {
+    const h = String(header || '').trim();
+    if (/^@(media|supports|container)\b/i.test(h)) return h.replace(/;\s*$/, '');
+    return null;
+  }
+
+  /** Same, for a live CSSRule (`CSSMediaRule` etc.) instance. */
+  function atRuleForRule(r) {
+    if (!r) return null;
+    const name = r.constructor ? r.constructor.name : '';
+    const condition = typeof r.conditionText === 'string' ? r.conditionText.trim() : '';
+    if (!condition) return null;
+    if (name === 'CSSMediaRule') return `@media ${condition}`;
+    if (name === 'CSSSupportsRule') return `@supports ${condition}`;
+    if (name === 'CSSContainerRule') return `@container ${condition}`;
+    return null;
+  }
+
+  const LONGHAND_COLOR_PROPS = new Set([
+    'color',
+    'background-color',
+    'border-color',
+    'border-top-color',
+    'border-right-color',
+    'border-bottom-color',
+    'border-left-color',
+    'border-block-color',
+    'border-inline-color',
+    'outline-color',
+    'fill',
+    'stroke',
+    'caret-color',
+    'text-decoration-color',
+    '-webkit-text-fill-color',
+    'accent-color',
+  ]);
+
+  // Shorthands are mapped to their color longhand so injection can never widen a
+  // border or add a background image: only the colour component is re-pointed.
+  const SHORTHAND_COLOR_PROPS = {
+    background: 'background-color',
+    border: 'border-color',
+    'border-top': 'border-top-color',
+    'border-right': 'border-right-color',
+    'border-bottom': 'border-bottom-color',
+    'border-left': 'border-left-color',
+    'border-block': 'border-block-color',
+    'border-inline': 'border-inline-color',
+    outline: 'outline-color',
+  };
+
+  const RE_COLOR_START = /^(#[0-9a-f]{3,8}$|#[0-9a-f]{3,8}\b)/i;
+  const RE_COLOR_FUNCTION = /^(rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\(/i;
+  const RE_NAMED_COLOR = /^[a-z]{3,24}$/i;
+  const RE_SKIP_COLOR_VALUE = /^(none|inherit|initial|unset|revert|revert-layer|auto|currentcolor|transparent)$/i;
+  const RE_FETCHY_VALUE = /(gradient\(|url\(|image-set\(|var\()/i;
+
+  // Selector cues: a hardcoded `#fff` used on `pre` is a well, on `a` is a link.
+  const RE_SEL_CONTROL = /(^|[\s,>+~(])(button|input|textarea|select|option|fieldset)\b/i;
+  const RE_SEL_WELL = /(^|[\s,>+~(])(pre|code|kbd|samp|tt|blockquote|thead|th)\b|(^|[.#:[=~|"'\s-])(code|pre|well|terminal|monospace|quote|kbd)/i;
+  const RE_SEL_LINK = /(^|[\s,>+~(])a(?=[\s,.:#[>+~]|$)|:(link|visited|any-link)\b|(^|[.#:[=~|"'\s-])(link|anchor|href)/i;
+  const RE_SEL_MUTED = /(^|[\s,>+~(])(small|figcaption|time|caption|sub|sup)\b|(^|[.#:[=~|"'\s-])(muted|secondary|subtle|tertiary|dim|disabled|placeholder|hint)/i;
+  const RE_SEL_MEDIA = /(^|[\s,>+~(])(img|picture|video|canvas|iframe|svg|object|embed)\b/i;
+
+  const BUCKET_CATEGORY = {
+    bg: 'Surfaces',
+    well: 'Surfaces',
+    text: 'Text',
+    muted: 'Text',
+    link: 'Accent',
+    border: 'Borders',
+    accent: 'Accent',
+    'control-bg': 'Actions',
+    'control-text': 'Actions',
+  };
+
+  function normalizeColorProperty(prop) {
+    const p = String(prop || '').toLowerCase();
+    if (LONGHAND_COLOR_PROPS.has(p)) return p;
+    return SHORTHAND_COLOR_PROPS[p] || null;
+  }
+
+  function bucketForBinding(property, selector) {
+    const p = String(property || '').toLowerCase();
+    const sel = String(selector || '');
+    if (p.startsWith('border') || p === 'outline-color' || p === 'stroke' || p === 'accent-color') return 'border';
+    if (p === 'fill') return 'accent';
+    if (p === 'color' || p === 'caret-color' || p === 'text-decoration-color' || p === '-webkit-text-fill-color') {
+      if (RE_SEL_LINK.test(sel)) return 'link';
+      if (RE_SEL_CONTROL.test(sel)) return 'control-text';
+      if (RE_SEL_MUTED.test(sel)) return 'muted';
+      return 'text';
+    }
+    if (p.startsWith('background')) {
+      if (RE_SEL_WELL.test(sel)) return 'well';
+      if (RE_SEL_CONTROL.test(sel)) return 'control-bg';
+      return 'bg';
+    }
+    return 'bg';
+  }
+
+  function familyOfProperty(property) {
+    const p = String(property || '').toLowerCase();
+    if (p.startsWith('border') || p === 'outline-color' || p === 'stroke') return 'border';
+    if (p === 'color' || p === 'caret-color' || p === 'text-decoration-color' || p === '-webkit-text-fill-color') {
+      return 'text';
+    }
+    return 'bg';
+  }
+
+  const BORDER_SIDE_PROPS = ['border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color'];
+
+  /**
+   * A `border: 1px solid #e1e4e8` declaration expands into four longhands in the
+   * CSSOM. When one token owns all four sides on the same selector, collapse them
+   * back into a single `border-color` rule so border-heavy sites stay inside the
+   * binding budget instead of spending 4 rules per declaration.
+   */
+  function collapseBorderSides(bindings) {
+    if (!Array.isArray(bindings) || bindings.length < 4) return bindings || [];
+    const sideSet = new Set(BORDER_SIDE_PROPS);
+    const keyOf = (b) => b.selector + '||' + (b.at || []).join(' ');
+    const sidesByGroup = new Map();
+    for (const b of bindings) {
+      if (!sideSet.has(b.property)) continue;
+      const g = keyOf(b);
+      if (!sidesByGroup.has(g)) sidesByGroup.set(g, new Set());
+      sidesByGroup.get(g).add(b.property);
+    }
+    const emitted = new Set();
+    const out = [];
+    for (const b of bindings) {
+      if (!sideSet.has(b.property)) {
+        out.push(b);
+        continue;
+      }
+      const g = keyOf(b);
+      if (emitted.has(g)) continue;
+      emitted.add(g);
+      const sides = sidesByGroup.get(g);
+      if (sides && sides.size === BORDER_SIDE_PROPS.length) {
+        out.push({ selector: b.selector, property: 'border-color', at: b.at });
+      } else {
+        for (const bb of bindings) {
+          if (sideSet.has(bb.property) && keyOf(bb) === g) out.push(bb);
+        }
+      }
+    }
+    return out;
+  }
+
+  const hex2 = (n) => clamp(Math.round(n), 0, 255).toString(16).padStart(2, '0');
+
+  function serializeRgba(rgba) {
+    const r = clamp(rgba.r, 0, 255);
+    const g = clamp(rgba.g, 0, 255);
+    const b = clamp(rgba.b, 0, 255);
+    const a = rgba.a == null ? 1 : clamp(rgba.a, 0, 1);
+    if (a >= 0.999) return `#${hex2(r)}${hex2(g)}${hex2(b)}`;
+    return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${Math.round(a * 1000) / 1000})`;
+  }
+
+  function virtualTokenKey(bucket, rgba) {
+    const a = rgba.a == null ? 1 : clamp(rgba.a, 0, 1);
+    const suffix = a < 0.999 ? `-a${Math.max(1, Math.round(a * 100))}` : '';
+    return `--ntb-${bucket}-${hex2(rgba.r)}${hex2(rgba.g)}${hex2(rgba.b)}${suffix}`;
+  }
+
+  function colorKeyOf(ok) {
+    if (!ok) return '';
+    const a = ok.a == null ? 1 : ok.a;
+    return `${ok.l.toFixed(3)}_${ok.c.toFixed(3)}_${ok.h.toFixed(0)}_${a.toFixed(2)}`;
+  }
+
+  /**
+   * Record one hardcoded color declaration for Pass B. Values that reference other
+   * variables, images, gradients or multi-part shorthands are rejected here so the
+   * CSS never has to be second-guessed at injection time.
+   */
+  function recordHardcoded(hardcoded, selector, prop, rawValue, atStack) {
+    if (!hardcoded) return;
+    const longhand = normalizeColorProperty(prop);
+    if (!longhand) return;
+    const value = String(rawValue || '').trim();
+    if (!value || RE_SKIP_COLOR_VALUE.test(value) || RE_FETCHY_VALUE.test(value)) return;
+    if (String(selector || '').length > 400) return;
+    const isShorthand = String(prop).toLowerCase() !== longhand;
+    if (isShorthand && !RE_COLOR_START.test(value) && !RE_COLOR_FUNCTION.test(value) && !RE_NAMED_COLOR.test(value)) {
+      return;
+    }
+    const key = value.toLowerCase().replace(/\s+/g, ' ');
+    let entry = hardcoded.get(key);
+    if (!entry) {
+      if (hardcoded.size >= MAX_HARDCODED_VALUES) return;
+      entry = { rawValue: value, binds: [] };
+      hardcoded.set(key, entry);
+    }
+    if (entry.binds.length >= 96) return;
+    const at = Array.isArray(atStack) ? atStack.filter(Boolean) : [];
+    const atKey = at.join(' ');
+    for (const b of entry.binds) {
+      if (b.selector === selector && b.property === longhand && b.at.join(' ') === atKey) return;
+    }
+    entry.binds.push({ selector, property: longhand, at });
+  }
+
+  // Active baseline roles. Each is only registered when the page genuinely paints
+  // it from a browser default or an uncovered inherited value.
+  const BASE_HTML_ROLES = [
+    { role: 'bg', category: 'Surfaces', property: 'background-color', samples: ['html', 'body'], bind: ['html', 'body'] },
+    {
+      role: 'surface',
+      category: 'Surfaces',
+      property: 'background-color',
+      samples: ['article', 'main', 'aside', 'header', 'footer', 'nav', 'section'],
+      bind: ['article', 'main', 'aside', 'header', 'footer', 'nav', 'section'],
+    },
+    {
+      role: 'surface-well',
+      category: 'Surfaces',
+      property: 'background-color',
+      samples: ['pre', 'code', 'kbd', 'blockquote', 'thead'],
+      bind: ['pre', 'code', 'kbd', 'samp', 'blockquote', 'thead'],
+    },
+    {
+      role: 'text',
+      category: 'Text',
+      property: 'color',
+      samples: ['body', 'p', 'li', 'td', 'dd'],
+      bind: ['html', 'body', 'p', 'li', 'dd', 'dt', 'td', 'th', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'],
+    },
+    { role: 'text-muted', category: 'Text', property: 'color', samples: ['small', 'figcaption', 'time', 'caption'], bind: ['small', 'figcaption', 'time', 'caption'] },
+    { role: 'link', category: 'Accent', property: 'color', samples: ['a'], bind: ['a', 'a:link', 'a:visited'] },
+    {
+      role: 'border',
+      category: 'Borders',
+      property: 'border-color',
+      samples: ['hr', 'table', 'th', 'td', 'blockquote', 'pre', 'input', 'textarea', 'select'],
+      bind: ['hr', 'table', 'th', 'td', 'blockquote', 'pre', 'input', 'textarea', 'select'],
+    },
+    { role: 'control-bg', category: 'Actions', property: 'background-color', samples: ['button', 'input', 'textarea', 'select'], bind: ['button', 'input', 'textarea', 'select'] },
+    { role: 'control-text', category: 'Actions', property: 'color', samples: ['button', 'input', 'textarea', 'select'], bind: ['button', 'input', 'textarea', 'select'] },
+  ];
+
+  /**
+   * A page can leave both `html` and `body` transparent, letting the browser's
+   * canvas show through. That canvas is a surface the user actually sees, so it is
+   * synthesized from the detected polarity — unless an image or gradient sits on
+   * `html`/`body`, in which case painting an opaque colour would hide it.
+   */
+  function canvasFallbackColor(siteMode) {
+    for (const el of [document.body, document.documentElement]) {
+      if (!el) continue;
+      const bi = getComputedStyle(el).backgroundImage;
+      if (bi && bi !== 'none') return null;
+    }
+    return siteMode === 'light' ? { r: 255, g: 255, b: 255, a: 1 } : { r: 18, g: 18, b: 18, a: 1 };
+  }
+
+  /**
+   * Pass C: derive `--ntb-base-*` tokens for colors a stylesheet never declared.
+   * We only register a role when a sampled element's painted colour is neither one
+   * of the already-captured token colours nor covered by a captured selector, so a
+   * CSS-variable site gains zero redundant tokens.
+   */
+  function collectBaseHtmlTokens(coveredColorKeys, coverageSources, siteMode) {
+    const out = [];
+    const covered = (el, property) => {
+      const fam = familyOfProperty(property);
+      for (let i = 0; i < coverageSources.length; i++) {
+        const src = coverageSources[i];
+        if (src.family !== fam) continue;
+        try {
+          if (el.matches(src.selector)) return true;
+        } catch (_) {}
+      }
+      return false;
+    };
+    const sample = (sel) => {
+      try {
+        return Array.prototype.slice.call(document.querySelectorAll(sel), 0, 6);
+      } catch (_) {
+        return [];
+      }
+    };
+
+    for (const spec of BASE_HTML_ROLES) {
+      let chosen = null;
+      let anyUncovered = false;
+      for (const sel of spec.samples) {
+        for (const el of sample(sel)) {
+          const cs = getComputedStyle(el);
+          const raw =
+            spec.property === 'border-color' ? cs.borderTopColor : spec.property === 'color' ? cs.color : cs.backgroundColor;
+          const rgba = parseComputedCssColor(raw);
+          if (!rgba || rgba.a <= 0.05) continue;
+          if (spec.property === 'border-color' && (parseFloat(cs.borderTopWidth) || 0) <= 0) continue;
+          if (!chosen) chosen = rgba;
+          if (coveredColorKeys.has(colorKeyOf(rgbToOklch(rgba.r, rgba.g, rgba.b, rgba.a)))) continue;
+          if (covered(el, spec.property)) continue;
+          anyUncovered = true;
+        }
+        if (anyUncovered) break;
+      }
+      if (!anyUncovered && spec.role === 'bg') {
+        const canvas = canvasFallbackColor(siteMode);
+        if (canvas) {
+          chosen = canvas;
+          anyUncovered = true;
+        }
+      }
+      if (!anyUncovered || !chosen) continue;
+      out.push({
+        key: `--ntb-base-${spec.role}`,
+        rawValue: serializeRgba(chosen),
+        computedValue: serializeRgba(chosen),
+        formatKind: 'color',
+        aliasTarget: null,
+        originalOklch: rgbToOklch(chosen.r, chosen.g, chosen.b, chosen.a),
+        selectors: spec.bind.slice(),
+        usedOn: [spec.property],
+        sourceType: 'base-html',
+        virtualCategory: spec.category,
+        bindings: spec.bind.map((selector) => ({ selector, property: spec.property, at: [] })),
+      });
+    }
+    return out;
+  }
+
+  function findSampleElementForSelectors(selectors) {
+    const rootEl = document.documentElement;
+    for (const sel of selectors) {
+      if (!sel || sel === ':root' || sel === 'html' || sel === 'body') continue;
+      if (sel.includes(':hover') || sel.includes(':focus') || sel.includes('::')) continue;
+      try {
+        const el = document.querySelector(sel);
+        if (el) return el;
+      } catch (_) {}
+    }
+    return document.body || rootEl;
+  }
+
+  function collectAllShadowRoots(startNode, out = []) {
+    if (!startNode || !startNode.querySelectorAll) return out;
+    if (startNode.shadowRoot && startNode.id !== INSPECTOR_HOST_ID) {
+      out.push(startNode.shadowRoot);
+      collectAllShadowRoots(startNode.shadowRoot, out);
+    }
+    const els = startNode.querySelectorAll('*');
+    for (let i = 0; i < els.length; i++) {
+      if (els[i].id === INSPECTOR_HOST_ID) continue;
+      const sr = els[i].shadowRoot;
+      if (sr) {
+        out.push(sr);
+        collectAllShadowRoots(sr, out);
+      }
+    }
+    return out;
+  }
+
+  async function scanPageTokens() {
+    const candidates = new Map();
+    const usageMap = new Map();
+    const hardcoded = new Map(); // unique hardcoded color value -> declaring bindings
+    const externalUrls = [];
+    let sameOriginCount = 0;
+
+    // 1. Walk document.styleSheets & document.adoptedStyleSheets
+    const sheets = Array.from(document.styleSheets || []);
+    for (const sheet of sheets) {
+      if (sheet.ownerNode && (sheet.ownerNode.id === OVERRIDE_STYLE_ID || sheet.ownerNode.id === BINDINGS_STYLE_ID)) continue;
+      try {
+        const rules = sheet.cssRules;
+        walkCssRuleList(rules, candidates, usageMap, hardcoded);
+        sameOriginCount++;
+      } catch (_) {
+        if (sheet.href && /^https?:\/\//i.test(sheet.href)) {
+          externalUrls.push(sheet.href);
+        }
+      }
+    }
+    for (const sheet of Array.from(document.adoptedStyleSheets || [])) {
+      try {
+        walkCssRuleList(sheet.cssRules, candidates, usageMap, hardcoded);
+        sameOriginCount++;
+      } catch (_) {}
+    }
+
+    // 2. Walk open Shadow DOM <style> and adoptedStyleSheets
+    const shadowRoots = collectAllShadowRoots(document.documentElement);
+    for (const sr of shadowRoots) {
+      const srSheets = Array.from(sr.styleSheets || []);
+      for (const sheet of srSheets) {
+        try {
+          // Shadow-tree selectors are scoped to that root: capturing their
+          // hardcoded colours would emit rules that match light-DOM elements.
+          walkCssRuleList(sheet.cssRules, candidates, usageMap, null);
+          sameOriginCount++;
+        } catch (_) {
+          if (sheet.href && /^https?:\/\//i.test(sheet.href)) externalUrls.push(sheet.href);
+        }
+      }
+      const adopted = Array.from(sr.adoptedStyleSheets || []);
+      for (const sheet of adopted) {
+        try {
+          // Skip our own shared override sheet
+          if (sheet.cssRules && sheet.cssRules.length === 1 && sheet.cssRules[0].selectorText === ':host, :root') {
+            continue;
+          }
+          walkCssRuleList(sheet.cssRules, candidates, usageMap, null);
+        } catch (_) {}
+      }
+    }
+
+    // 3. Scan inline styles containing custom properties
+    if (document.documentElement) {
+      const inlineNodes = [document.documentElement, ...(document.querySelectorAll('[style*="--"]') || [])];
+      for (const el of inlineNodes) {
+        if (!el || el.id === INSPECTOR_HOST_ID) continue;
+        const st = el.style;
+        if (!st) continue;
+        for (let i = 0; i < st.length; i++) {
+          const prop = st[i];
+          if (prop.startsWith('--')) {
+            recordCandidate(candidates, prop, st.getPropertyValue(prop).trim(), el.tagName.toLowerCase());
+          }
+        }
+      }
+    }
+
+    // 4. Fetch cross-origin CDN CSS via background service worker
+    let externalTexts = {};
+    if (externalUrls.length > 0 && chrome?.runtime?.sendMessage) {
+      try {
+        const resp = await chrome.runtime.sendMessage({ type: MSG_FETCH_CSS, urls: externalUrls });
+        if (resp && resp.ok && resp.texts) externalTexts = resp.texts;
+      } catch (_) {}
+    }
+    for (const cssText of Object.values(externalTexts)) {
+      if (typeof cssText === 'string' && cssText.length > 0) {
+        parseCssTextIntoMap(cssText, candidates, usageMap, hardcoded);
+      }
+    }
+
+    // 5. Probe live computed values using one reusable offscreen probe element.
+    // Temporarily disable #chroma-studio-override synchronously so we measure
+    // the website's true original colors with zero paint flicker.
+    // Both of our own sheets must be off while we measure, otherwise Pass B/C
+    // would sample our themed colours as if they were the site's originals.
+    const ownSheets = [OVERRIDE_STYLE_ID, BINDINGS_STYLE_ID]
+      .map((id) => document.getElementById(id))
+      .filter(Boolean);
+    const prevDisabled = ownSheets.map((el) => el.disabled);
+    ownSheets.forEach((el) => {
+      el.disabled = true;
+    });
+
+    const probe = document.createElement('div');
+    probe.setAttribute('aria-hidden', 'true');
+    probe.style.cssText =
+      'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;pointer-events:none;visibility:hidden;contain:strict;';
+
+    const tokens = [];
+    let siteMode = 'dark';
+    try {
+      const mount = document.body || document.documentElement;
+      if (mount) mount.appendChild(probe);
+
+      siteMode = detectSiteMode();
+      const rootEl = document.documentElement;
+      const rootComputed = rootEl ? getComputedStyle(rootEl) : null;
+      const rootColorScheme = rootComputed ? rootComputed.colorScheme : '';
+
+      for (const entry of candidates.values()) {
+        const key = entry.key;
+        const selectors = [...entry.selectors];
+        const usedOn = usageMap.has(key) ? [...usageMap.get(key)] : [];
+        const rawValue = entry.rawValues[0] || '';
+
+        const fmtInfo = detectFormatKind(rawValue, usedOn);
+        if (!fmtInfo) continue;
+
+        // Read computed property value from :root or matching selector element
+        let targetEl = rootEl;
+        let computedVal = rootComputed ? rootComputed.getPropertyValue(key).trim() : '';
+        if (!computedVal && selectors.length) {
+          targetEl = findSampleElementForSelectors(selectors);
+          if (targetEl) computedVal = getComputedStyle(targetEl).getPropertyValue(key).trim();
+        }
+        const valueToTest = computedVal || rawValue;
+        const targetScheme = targetEl && targetEl !== rootEl ? getComputedStyle(targetEl).colorScheme : rootColorScheme;
+
+        let testCss = valueToTest;
+        let resolvedFormatKind = fmtInfo.formatKind;
+        if (fmtInfo.formatKind === 'rgb-channels') {
+          testCss = `rgb(${valueToTest})`;
+        } else if (fmtInfo.formatKind === 'hsl-channels') {
+          testCss = `hsl(${valueToTest})`;
+        } else if (fmtInfo.formatKind === 'var-ref') {
+          // If computedVal already expanded the var(), detect if it expanded to rgb/hsl channels
+          const innerFmt = computedVal ? detectFormatKind(computedVal, usedOn) : null;
+          if (innerFmt && innerFmt.formatKind === 'rgb-channels') testCss = `rgb(${computedVal})`;
+          else if (innerFmt && innerFmt.formatKind === 'hsl-channels') testCss = `hsl(${computedVal})`;
+          else testCss = computedVal || rawValue;
+        }
+
+        probe.style.colorScheme = targetScheme || '';
+        probe.style.color = '';
+        probe.style.color = testCss;
+
+        // If CSS parser rejected testCss (e.g. non-color string), probe.style.color remains ''
+        if (!probe.style.color) continue;
+
+        const painted = getComputedStyle(probe).color;
+        const rgba = parseComputedCssColor(painted);
+        if (!rgba) continue;
+
+        const originalOklch = rgbToOklch(rgba.r, rgba.g, rgba.b, rgba.a);
+        tokens.push({
+          key,
+          rawValue,
+          computedValue: valueToTest,
+          formatKind: resolvedFormatKind,
+          aliasTarget: fmtInfo.aliasTarget || null,
+          originalOklch,
+          selectors,
+          usedOn,
+        });
+      }
+
+      // ---- Pass B: hardcoded stylesheet colours -> synthesized `--ntb-*` tokens ----
+      // One probe per *unique* declaration value, then every declaring selector
+      // becomes a binding on the token for that (role bucket + colour) pair.
+      const virtualByKey = new Map();
+      const virtualTokens = [];
+      const coveredColorKeys = new Set();
+      for (const t of tokens) {
+        if (t.originalOklch) coveredColorKeys.add(colorKeyOf(t.originalOklch));
+      }
+
+      let totalBindings = 0;
+      for (const entry of hardcoded.values()) {
+        probe.style.colorScheme = rootColorScheme || '';
+        probe.style.color = '';
+        probe.style.color = entry.rawValue;
+        // The CSS parser rejects non-colour values (`1px solid red`, `url(...)`),
+        // leaving `style.color` empty: those are skipped, never guessed.
+        if (!probe.style.color) continue;
+        const painted = getComputedStyle(probe).color;
+        const rgba = parseComputedCssColor(painted);
+        if (!rgba || rgba.a <= 0.02) continue;
+        const oklch = rgbToOklch(rgba.r, rgba.g, rgba.b, rgba.a);
+
+        for (const bind of entry.binds) {
+          const bucket = bucketForBinding(bind.property, bind.selector);
+          // Images, videos, canvases and iframes keep their own pixels untouched.
+          if (
+            (bucket === 'bg' || bucket === 'well' || bucket === 'control-bg') &&
+            RE_SEL_MEDIA.test(bind.selector)
+          ) {
+            continue;
+          }
+          const key = virtualTokenKey(bucket, rgba);
+          let tok = virtualByKey.get(key);
+          if (!tok) {
+            if (virtualTokens.length >= MAX_VIRTUAL_TOKENS) continue;
+            tok = {
+              key,
+              rawValue: serializeRgba(rgba),
+              computedValue: serializeRgba(rgba),
+              formatKind: 'color',
+              aliasTarget: null,
+              originalOklch: oklch,
+              selectors: [],
+              usedOn: [],
+              sourceType: 'hardcoded',
+              virtualCategory: BUCKET_CATEGORY[bucket] || 'Surfaces',
+              bindings: [],
+            };
+            virtualByKey.set(key, tok);
+            virtualTokens.push(tok);
+            coveredColorKeys.add(colorKeyOf(oklch));
+          }
+          if (tok.usedOn.indexOf(bind.property) === -1) tok.usedOn.push(bind.property);
+          if (tok.selectors.indexOf(bind.selector) === -1 && tok.selectors.length < MAX_SELECTORS_PER_TOKEN) {
+            tok.selectors.push(bind.selector);
+          }
+          if (tok.bindings.length < MAX_BINDINGS_PER_TOKEN && totalBindings < MAX_TOTAL_BINDINGS) {
+            tok.bindings.push({ selector: bind.selector, property: bind.property, at: bind.at });
+            totalBindings += 1;
+          }
+        }
+      }
+
+      for (const tok of virtualTokens) {
+        tok.bindings = collapseBorderSides(tok.bindings);
+      }
+
+      // ---- Pass C: browser defaults / plain-HTML colours -> `--ntb-base-*` ----
+      if (virtualTokens.length < MAX_VIRTUAL_TOKENS) {
+        const coverageSources = [];
+        const pushCoverage = (selector, property) => {
+          if (coverageSources.length >= 700) return;
+          if (!selector || selector.length > 200 || selector.indexOf('::') !== -1) return;
+          coverageSources.push({ family: familyOfProperty(property), selector });
+        };
+        for (const t of tokens) {
+          const prop = (t.usedOn || [])[0];
+          for (const sel of t.selectors || []) pushCoverage(sel, prop);
+        }
+        for (const t of virtualTokens) {
+          for (const b of t.bindings) pushCoverage(b.selector, b.property);
+        }
+        for (const tok of collectBaseHtmlTokens(coveredColorKeys, coverageSources, siteMode)) {
+          if (virtualTokens.length >= MAX_VIRTUAL_TOKENS) break;
+          if (virtualByKey.has(tok.key)) continue;
+          virtualByKey.set(tok.key, tok);
+          virtualTokens.push(tok);
+          coveredColorKeys.add(colorKeyOf(tok.originalOklch));
+        }
+      }
+
+      tokens.push(...virtualTokens);
+    } finally {
+      if (probe.parentNode) probe.parentNode.removeChild(probe);
+      ownSheets.forEach((el, i) => {
+        el.disabled = prevDisabled[i];
+      });
+    }
+
+    return {
+      tokens,
+      siteMode,
+      scannedSheets: sameOriginCount,
+      externalSheets: Object.keys(externalTexts).length,
+      shadowRootCount: shadowRoots.length,
+      virtualTokenCount: tokens.filter((t) => t.sourceType).length,
+      bindingCount: tokens.reduce((n, t) => n + (t.bindings ? t.bindings.length : 0), 0),
+    };
+  }
+
+  window.__ChromaScanner = {
+    scanPageTokens,
+    detectSiteMode,
+  };
+})();

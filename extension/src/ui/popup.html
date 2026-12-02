@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chroma Studio</title>
+  <link rel="stylesheet" href="./shared-studio.css">
+  <link rel="stylesheet" href="./popup.css">
+</head>
+<body class="cs-popup">
+
+  <header class="cs-header">
+    <div class="cs-header-left">
+      <span class="cs-brand-dot" aria-hidden="true"></span>
+      <span id="pop-host" class="cs-site-host">Loading...</span>
+      <span id="pop-mode" class="cs-pill" data-mode="dark">Dark</span>
+      <span id="pop-count" class="cs-pill">0 tokens</span>
+    </div>
+  </header>
+
+  <div id="pop-notice" class="cs-notice" hidden role="status"></div>
+
+  <main class="cs-pop-body">
+    <!-- One primary destination, then a compact secondary strip. -->
+    <div class="cs-pop-launch">
+      <button type="button" id="pop-open-sidepanel" class="ntb-btn is-primary cs-pop-primary">Open Live Studio (Side Panel)</button>
+      <div class="cs-pop-secondary">
+        <button type="button" id="pop-open-editor" class="ntb-ctl" style="justify-content:center;padding:7px">Full Editor</button>
+        <button type="button" id="pop-pause" class="ntb-ctl is-active" aria-pressed="true" style="justify-content:center;padding:7px">Live ON</button>
+        <button type="button" id="pop-inspect" class="ntb-ctl" aria-pressed="false" style="justify-content:center;padding:7px">Inspect</button>
+      </div>
+    </div>
+
+    <section class="cs-pop-card">
+      <h2 class="cs-pop-card-title">Quick Shuffle</h2>
+      <div id="pop-shuffle-modes" class="ntb-chip-row" style="margin-bottom:0">
+        <button type="button" class="ntb-chip is-active" data-mode="full" aria-pressed="true">Full</button>
+        <button type="button" class="ntb-chip" data-mode="pastel" aria-pressed="false">Pastel</button>
+        <button type="button" class="ntb-chip" data-mode="rich" aria-pressed="false">Rich</button>
+        <button type="button" class="ntb-chip" data-mode="creative" aria-pressed="false">Creative</button>
+      </div>
+      <div class="ntb-row" style="margin-bottom:0">
+        <button type="button" id="pop-shuffle-btn" class="ntb-btn is-primary" style="flex:1 1 100%">Shuffle Live</button>
+        <button type="button" id="pop-reset-btn" class="ntb-btn" style="flex:1" title="Clear live draft and revert to saved/original">Revert</button>
+      </div>
+      <div id="pop-swatches" class="cs-pop-swatches" aria-label="Current 17-role palette"></div>
+      <p id="pop-status" class="cs-pop-status"></p>
+    </section>
+
+    <section class="cs-pop-card">
+      <h2 class="cs-pop-card-title">Matching Presets &amp; Saved</h2>
+      <div id="pop-presets" class="cs-pop-presets"></div>
+    </section>
+  </main>
+
+  <script type="module" src="./popup.js"></script>
+</body>
+</html>

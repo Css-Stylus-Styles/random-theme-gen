@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chroma Studio</title>
+  <link rel="stylesheet" href="../../vendor/glass/styles.css">
+  <link rel="stylesheet" href="./shared-studio.css">
+  <link rel="stylesheet" href="./sidepanel.css">
+</head>
+<body class="cs-sidepanel">
+
+  <!-- Two-row header: identity + primary save on row 1, a quiet utility strip
+       on row 2. Nothing overlaps at any side-panel width. -->
+  <header class="cs-header">
+    <div class="cs-header-row cs-header-identity">
+      <span class="cs-brand-dot" aria-hidden="true"></span>
+      <span id="cs-site-host" class="cs-site-host">Loading...</span>
+      <span id="cs-mode-badge" class="cs-pill" data-mode="dark">Dark</span>
+      <span id="cs-token-count" class="cs-pill">0</span>
+      <button type="button" id="tk-save-header" class="ntb-btn is-primary cs-header-save" title="Save Theme to Scope">Save</button>
+    </div>
+    <div class="cs-header-row cs-header-utility">
+      <button type="button" id="cs-pause-btn" class="ntb-ctl is-active" aria-pressed="true" title="Toggle Live Overrides">Live</button>
+      <button type="button" id="cs-inspect-btn" class="ntb-ctl" aria-pressed="false" title="Inspect Element">Inspect</button>
+      <button type="button" id="cs-rescan-btn" class="ntb-ctl" title="Rescan CSS tokens">Rescan</button>
+      <button type="button" id="cs-open-full-btn" class="ntb-ctl" title="Open 3-Column Full Editor Tab">Full Tab</button>
+    </div>
+  </header>
+
+  <div id="cs-notice" class="cs-notice" hidden role="status"></div>
+  <div id="cs-coverage-banner" class="cs-coverage-banner" hidden>
+    <span><strong id="cs-coverage-count">0</strong> uncategorized site tokens not covered by preset.</span>
+    <button type="button" id="cs-show-missing-btn" class="ntb-ctl">Inspect</button>
+  </div>
+
+  <!-- Workflow-ordered navigation. Primary row = the four tabs a user cycles
+       through while remixing; secondary row = quieter reference surfaces. -->
+  <nav class="cs-tab-primary" role="tablist" aria-label="Studio tools">
+    <button type="button" class="ntb-tab is-active" role="tab" aria-selected="true" data-selected="" data-value="shuffler" data-tab="shuffler">Shuffle</button>
+    <button type="button" class="ntb-tab" role="tab" aria-selected="false" data-value="generator" data-tab="generator">Generate</button>
+    <button type="button" class="ntb-tab" role="tab" aria-selected="false" data-value="tokens" data-tab="tokens">Tokens</button>
+    <button type="button" class="ntb-tab" role="tab" aria-selected="false" data-value="editor" data-tab="editor">Editor</button>
+  </nav>
+  <nav class="cs-tab-secondary" role="tablist" aria-label="Library and scopes">
+    <button type="button" class="ntb-tab" role="tab" aria-selected="false" data-value="library" data-tab="library">Library</button>
+    <button type="button" class="ntb-tab" role="tab" aria-selected="false" data-value="scopes" data-tab="scopes">Scopes</button>
+  </nav>
+
+  <!-- ── Editor Panel ── -->
+  <section class="ntb-panel" data-panel="editor" aria-label="Color Editor">
+    <div class="ntb-edit-target">
+      <span class="ntb-edit-target-label">Editing</span>
+      <span id="ed-target-name" class="ntb-edit-target-name">Primary Fill</span>
+      <code id="ed-target-key" class="ntb-edit-target-key">--primary-fill</code>
+    </div>
+
+    <div id="ed-wheel" class="ntb-wheel" tabindex="0" role="slider" aria-label="Hue and Chroma wheel" aria-valuemin="0" aria-valuemax="359" aria-valuenow="0">
+      <canvas id="ed-wheel-canvas" class="ntb-wheel-canvas"></canvas>
+      <div id="ed-wheel-dot" class="ntb-wheel-dot"></div>
+    </div>
+    <p class="ntb-wheel-hint">Drag wheel for Hue &amp; Chroma · Arrow keys nudge · Shift ×10</p>
+
+    <div class="ntb-readout">
+      <div id="ed-swatch" class="ntb-readout-swatch"></div>
+      <div class="ntb-readout-text">
+        <div class="ntb-hex-field">
+          <input id="ed-hex" type="text" aria-label="Color value" spellcheck="false">
+          <button type="button" id="ed-hex-copy" class="ntb-copy-btn">Copy</button>
+        </div>
+        <div id="ed-oklch" class="ntb-mono"></div>
+        <div id="ed-format-tabs" class="ntb-chip-row" style="margin:6px 0 0">
+          <button type="button" class="ntb-chip is-active" data-fmt="oklch" aria-pressed="true">OKLCH</button>
+          <button type="button" class="ntb-chip" data-fmt="hex" aria-pressed="false">HEX</button>
+          <button type="button" class="ntb-chip" data-fmt="rgb" aria-pressed="false">RGB</button>
+          <button type="button" class="ntb-chip" data-fmt="hsl" aria-pressed="false">HSL</button>
+        </div>
+        <div class="ntb-badges">
+          <span id="ed-gamut" class="ntb-badge">IN GAMUT</span>
+          <span id="ed-contrast" class="ntb-badge">AA</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Primary action sits directly under the readout, above the fine-tuning. -->
+    <div class="ntb-row">
+      <button type="button" id="ed-apply" class="ntb-btn is-primary" style="flex:1">Commit Color</button>
+    </div>
+    <p id="ed-edit-status" class="ntb-edit-status" role="status"></p>
+
+    <!-- Numeric fine-tuning stays in the DOM but collapsed by default. -->
+    <details class="cs-accordion">
+      <summary id="ed-advanced-btn" class="cs-acc-summary" aria-expanded="false">
+        <span>Fine-tune Lightness / Chroma / Hue</span>
+        <span class="ntb-disclosure-caret cs-acc-caret">▸</span>
+      </summary>
+      <div id="ed-advanced" class="cs-acc-body">
+        <div class="ntb-slider-row">
+          <label for="ed-l">Lightness <output for="ed-l" id="ed-l-val" class="ntb-mono">0.60</output></label>
+          <div class="lg-slider" data-sl-wrap>
+            <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+            <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+            <input id="ed-l" type="range" min="0" max="1" step="0.001" value="0.6">
+          </div>
+        </div>
+
+        <div class="ntb-slider-row">
+          <label for="ed-c">Chroma <output for="ed-c" id="ed-c-val" class="ntb-mono">0.180</output></label>
+          <div class="lg-slider" data-sl-wrap>
+            <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+            <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+            <input id="ed-c" type="range" min="0" max="0.4" step="0.001" value="0.18">
+          </div>
+        </div>
+
+        <div class="ntb-slider-row">
+          <label for="ed-h">Hue <output for="ed-h" id="ed-h-val" class="ntb-mono">350°</output></label>
+          <div class="lg-slider" data-sl-wrap>
+            <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+            <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+            <input id="ed-h" type="range" min="0" max="360" step="1" value="350">
+          </div>
+        </div>
+
+        <div class="ntb-slider-row">
+          <label for="ed-a">Alpha <output for="ed-a" id="ed-a-val" class="ntb-mono">100%</output></label>
+          <div class="lg-slider" data-sl-wrap>
+            <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+            <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+            <input id="ed-a" type="range" min="0" max="1" step="0.01" value="1">
+          </div>
+        </div>
+        <div id="ed-shades" class="ntb-shades" aria-label="Lightness scale"></div>
+      </div>
+    </details>
+  </section>
+
+  <!-- ── Generator Panel ── -->
+  <section class="ntb-panel" data-panel="generator" aria-label="Palette Generator">
+    <h2 class="ntb-panel-title">Harmony &amp; Palette Generator</h2>
+
+    <div id="gen-harmonies" class="ntb-chip-row">
+      <button type="button" class="ntb-chip is-active" data-harmony="monochromatic" aria-pressed="true">Mono</button>
+      <button type="button" class="ntb-chip" data-harmony="analogous" aria-pressed="false">Analogous</button>
+      <button type="button" class="ntb-chip" data-harmony="complementary" aria-pressed="false">Complement</button>
+      <button type="button" class="ntb-chip" data-harmony="split-complementary" aria-pressed="false">Split-Comp</button>
+      <button type="button" class="ntb-chip" data-harmony="triadic" aria-pressed="false">Triadic</button>
+      <button type="button" class="ntb-chip" data-harmony="tetradic" aria-pressed="false">Tetradic</button>
+    </div>
+
+    <div id="gen-mode" class="ntb-chip-row">
+      <button type="button" class="ntb-chip is-active" data-mode="dark" aria-pressed="true">Dark</button>
+      <button type="button" class="ntb-chip" data-mode="light" aria-pressed="false">Light</button>
+    </div>
+
+    <div class="ntb-row">
+      <input id="genux-color" type="color" value="#63231f" aria-label="Seed color picker" style="width:36px;height:30px;padding:0;border:0;background:none">
+      <input id="genux-hex" class="ntb-input" type="text" placeholder="#hex or oklch(...)" style="flex:1">
+      <button type="button" id="genux-set" class="ntb-ctl">Set</button>
+    </div>
+    <p id="genux-entry-status" class="ntb-mono"></p>
+
+    <div class="ntb-slider-row">
+      <label for="gen-h">Seed Hue <output for="gen-h" id="gen-h-val" class="ntb-mono">340°</output></label>
+      <div class="lg-slider" data-sl-wrap>
+        <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+        <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+        <input id="gen-h" type="range" min="0" max="360" step="1" value="340">
+      </div>
+    </div>
+
+    <div class="ntb-slider-row">
+      <label for="gen-c">Seed Chroma <output for="gen-c" id="gen-c-val" class="ntb-mono">0.150</output></label>
+      <div class="lg-slider" data-sl-wrap>
+        <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+        <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+        <input id="gen-c" type="range" min="0" max="0.4" step="0.001" value="0.15">
+      </div>
+    </div>
+
+    <div id="gen-palette" class="ntb-palette-strip"></div>
+    <div id="genux-contrast-summary" class="ntb-mono" style="margin-bottom:8px"></div>
+
+    <!-- Primary actions stay above the fold: no scrolling past ten swatches. -->
+    <div class="ntb-row">
+      <button type="button" id="gen-generate" class="ntb-btn is-primary" style="flex:1">Generate</button>
+      <button type="button" id="gen-random" class="ntb-btn" style="flex:1">Randomize</button>
+    </div>
+    <div class="ntb-row">
+      <button type="button" id="gen-live" class="ntb-ctl is-active" aria-pressed="true">Live: on</button>
+      <button type="button" id="gen-apply" class="ntb-ctl">Apply</button>
+      <button type="button" id="gen-export" class="ntb-ctl">Palette JSON</button>
+    </div>
+
+    <details class="cs-accordion">
+      <summary class="cs-acc-summary">
+        <span>10-Step Swatch Actions</span>
+        <span class="cs-acc-caret">▸</span>
+      </summary>
+      <div class="cs-acc-body">
+        <div id="genux-swatch-rack" class="ntb-genux-rack"></div>
+      </div>
+    </details>
+
+    <details class="cs-accordion">
+      <summary id="gen-advanced-btn" class="cs-acc-summary" aria-expanded="false">
+        <span>Lift / Gain / Gamma / Temp</span>
+        <span class="ntb-disclosure-caret cs-acc-caret">▸</span>
+      </summary>
+      <div id="gen-advanced" class="cs-acc-body">
+      <div class="ntb-slider-row">
+        <label for="gen-spread">Spread <output for="gen-spread" id="gen-spread-val" class="ntb-mono">30°</output></label>
+        <div class="lg-slider" data-sl-wrap>
+          <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+          <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+          <input id="gen-spread" type="range" min="15" max="120" step="1" value="30">
+        </div>
+      </div>
+      <div class="ntb-slider-row">
+        <label for="gen-lift">Lift <output for="gen-lift" id="gen-lift-val" class="ntb-mono">0.05</output></label>
+        <div class="lg-slider" data-sl-wrap>
+          <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+          <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+          <input id="gen-lift" type="range" min="0" max="0.2" step="0.01" value="0.05">
+        </div>
+      </div>
+      <div class="ntb-slider-row">
+        <label for="gen-gain">Gain <output for="gen-gain" id="gen-gain-val" class="ntb-mono">0.95</output></label>
+        <div class="lg-slider" data-sl-wrap>
+          <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+          <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+          <input id="gen-gain" type="range" min="0.8" max="1" step="0.01" value="0.95">
+        </div>
+      </div>
+      <div class="ntb-slider-row">
+        <label for="gen-gamma">Gamma <output for="gen-gamma" id="gen-gamma-val" class="ntb-mono">1.00</output></label>
+        <div class="lg-slider" data-sl-wrap>
+          <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+          <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+          <input id="gen-gamma" type="range" min="0.5" max="2" step="0.01" value="1">
+        </div>
+      </div>
+      <div class="ntb-slider-row">
+        <label for="gen-temp">Temperature <output for="gen-temp" id="gen-temp-val" class="ntb-mono">-10</output></label>
+        <div class="lg-slider" data-sl-wrap>
+          <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+          <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+          <input id="gen-temp" type="range" min="-100" max="100" step="1" value="-10">
+        </div>
+      </div>
+      </div>
+    </details>
+
+    <div class="ntb-options" style="margin-bottom:10px">
+      <button type="button" id="gen-options-btn" class="ntb-options-btn" aria-expanded="false" data-open="false">
+        <span class="ntb-options-label">Randomize parameters</span>
+        <span class="ntb-options-chevron">▾</span>
+      </button>
+      <div id="gen-options-panel" class="ntb-options-panel" hidden>
+        <div class="ntb-rand-actions">
+          <button type="button" id="gen-randomize-all" class="ntb-mini">All</button>
+          <button type="button" id="gen-randomize-none" class="ntb-mini">None</button>
+        </div>
+        <div id="gen-randomize-list" class="ntb-rand-grid"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Shuffler Panel ── -->
+  <section class="ntb-panel is-active" data-panel="shuffler" aria-label="Shuffle and Global Tuner">
+    <h2 class="ntb-panel-title">Shuffle</h2>
+
+    <div id="sh-mode" class="ntb-chip-row">
+      <button type="button" class="ntb-chip is-active" data-shuffle-mode="full" aria-pressed="true">Full</button>
+      <button type="button" class="ntb-chip" data-shuffle-mode="pastel" aria-pressed="false">Pastel</button>
+      <button type="button" class="ntb-chip" data-shuffle-mode="rich" aria-pressed="false">Rich</button>
+      <button type="button" class="ntb-chip" data-shuffle-mode="creative" aria-pressed="false">Creative</button>
+    </div>
+    <p id="sh-mode-help" class="ntb-mono" style="margin:0 0 8px"></p>
+
+    <div id="sh-pastel-tone-wrap" class="cs-acc-inset" hidden>
+      <div id="sh-pastel-tone" class="ntb-chip-row">
+        <button type="button" class="ntb-chip is-active" data-pastel-tone="dark" aria-pressed="true">Dark Pastel</button>
+        <button type="button" class="ntb-chip" data-pastel-tone="light" aria-pressed="false">Light Pastel</button>
+        <button type="button" class="ntb-chip" data-pastel-tone="mix" aria-pressed="false">Mix</button>
+      </div>
+    </div>
+
+    <div id="sh-creative-panel" class="cs-acc-inset" hidden>
+      <div class="ntb-subhead" style="margin-top:0">Rule Breakers</div>
+      <div id="sh-creative-rules" class="ntb-chip-row">
+        <button type="button" class="ntb-chip is-active" data-creative-rule="splitHues" aria-pressed="true">Split Hues</button>
+        <button type="button" class="ntb-chip is-active" data-creative-rule="vividSurfaces" aria-pressed="true">Vivid Surfaces</button>
+        <button type="button" class="ntb-chip" data-creative-rule="splitPolarity" aria-pressed="false">Split Polarity</button>
+        <button type="button" class="ntb-chip" data-creative-rule="wildStatus" aria-pressed="false">Wild Status</button>
+      </div>
+      <div class="ntb-subhead">Readability Floor</div>
+      <div id="sh-creative-contrast" class="ntb-chip-row">
+        <button type="button" class="ntb-chip" data-creative-contrast="4.5" aria-pressed="false">AA 4.5</button>
+        <button type="button" class="ntb-chip is-active" data-creative-contrast="3" aria-pressed="true">UI 3.0</button>
+        <button type="button" class="ntb-chip" data-creative-contrast="0" aria-pressed="false">Off</button>
+      </div>
+      <div class="ntb-row" style="margin-bottom:0">
+        <button type="button" id="sh-creative-mutate" class="ntb-ctl">Mutate Unlocked</button>
+        <button type="button" id="sh-creative-anywhere" class="ntb-ctl">Any Color Anywhere</button>
+      </div>
+    </div>
+
+    <div class="ntb-row">
+      <button type="button" id="sh-smart" class="ntb-btn is-primary" style="flex:1">Shuffle Theme</button>
+      <button type="button" id="sh-within" class="ntb-btn">Rearrange</button>
+    </div>
+
+    <div class="ntb-row">
+      <button type="button" id="sh-play" class="ntb-ctl" aria-pressed="false">Autoplay: off</button>
+      <label class="ntb-mono">Speed <input id="sh-speed" class="ntb-input" type="number" min="1" max="10" value="5" style="width:48px;padding:3px 5px">s</label>
+      <label class="ntb-check"><input id="sh-contrast" type="checkbox" checked> WCAG AA</label>
+    </div>
+    <details class="cs-accordion">
+      <summary class="cs-acc-summary">
+        <span>Global Tuner (Hue / Chroma / Light)</span>
+        <span class="cs-acc-caret">▸</span>
+      </summary>
+      <div class="cs-acc-body">
+    <div id="sh-scopes" class="ntb-chip-row">
+      <button type="button" class="ntb-chip is-active" data-scope="surface" aria-pressed="true">Surface</button>
+      <button type="button" class="ntb-chip is-active" data-scope="text" aria-pressed="true">Text</button>
+      <button type="button" class="ntb-chip is-active" data-scope="action" aria-pressed="true">Action</button>
+      <button type="button" class="ntb-chip is-active" data-scope="border" aria-pressed="true">Border</button>
+      <button type="button" class="ntb-chip is-active" data-scope="accent" aria-pressed="true">Accent</button>
+      <button type="button" class="ntb-chip is-active" data-scope="status" aria-pressed="true">Status</button>
+    </div>
+
+    <div class="ntb-slider-row">
+      <label for="sh-hue">Hue Shift <output for="sh-hue" id="sh-hue-val" class="ntb-mono">0°</output></label>
+      <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+        <input id="sh-hue" type="range" min="-180" max="180" step="1" value="0">
+      </div>
+    </div>
+    <div class="ntb-slider-row">
+      <label for="sh-chroma">Chroma Gain <output for="sh-chroma" id="sh-chroma-val" class="ntb-mono">1.00×</output></label>
+      <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+        <input id="sh-chroma" type="range" min="0" max="2" step="0.01" value="1">
+      </div>
+    </div>
+    <div class="ntb-slider-row">
+      <label for="sh-light">Lightness Shift <output for="sh-light" id="sh-light-val" class="ntb-mono">0.00</output></label>
+      <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+        <input id="sh-light" type="range" min="-0.5" max="0.5" step="0.01" value="0">
+      </div>
+    </div>
+
+    <div class="ntb-row" style="margin-bottom:0">
+      <button type="button" id="sh-tune" class="ntb-ctl">Commit Tuner</button>
+      <button type="button" id="sh-tune-reset" class="ntb-ctl">Reset Tuner</button>
+    </div>
+      </div>
+    </details>
+
+    <details class="cs-accordion">
+      <summary id="sh-advanced-btn" class="cs-acc-summary" aria-expanded="false">
+        <span>Colour After-Effects (8)</span>
+        <span class="ntb-disclosure-caret cs-acc-caret">▸</span>
+      </summary>
+      <div id="sh-advanced" class="cs-acc-body">
+      <div class="ntb-slider-row ntb-fx-row">
+        <label for="sh-fx-contrast">Contrast <output for="sh-fx-contrast" id="sh-fx-contrast-val" class="ntb-mono">1.00×</output></label>
+        <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+          <input id="sh-fx-contrast" type="range" min="0.5" max="1.8" step="0.01" value="1">
+        </div>
+      </div>
+      <div class="ntb-slider-row ntb-fx-row">
+        <label for="sh-fx-separation">Separation <output for="sh-fx-separation" id="sh-fx-separation-val" class="ntb-mono">1.00×</output></label>
+        <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+          <input id="sh-fx-separation" type="range" min="0.5" max="2" step="0.01" value="1">
+        </div>
+      </div>
+      <div class="ntb-slider-row ntb-fx-row">
+        <label for="sh-fx-dehaze">Dehaze <output for="sh-fx-dehaze" id="sh-fx-dehaze-val" class="ntb-mono">0.00</output></label>
+        <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+          <input id="sh-fx-dehaze" type="range" min="0" max="0.6" step="0.01" value="0">
+        </div>
+      </div>
+      <div class="ntb-slider-row ntb-fx-row">
+        <label for="sh-fx-vibrance">Vibrance <output for="sh-fx-vibrance" id="sh-fx-vibrance-val" class="ntb-mono">0.00</output></label>
+        <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+          <input id="sh-fx-vibrance" type="range" min="-0.5" max="1" step="0.01" value="0">
+        </div>
+      </div>
+      <div class="ntb-slider-row ntb-fx-row">
+        <label for="sh-fx-warmth">Warmth <output for="sh-fx-warmth" id="sh-fx-warmth-val" class="ntb-mono">0°</output></label>
+        <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+          <input id="sh-fx-warmth" type="range" min="-30" max="30" step="1" value="0">
+        </div>
+      </div>
+      <div class="ntb-slider-row ntb-fx-row">
+        <label for="sh-fx-lift">Black Point (Lift) <output for="sh-fx-lift" id="sh-fx-lift-val" class="ntb-mono">0.00</output></label>
+        <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+          <input id="sh-fx-lift" type="range" min="0" max="0.2" step="0.01" value="0">
+        </div>
+      </div>
+      <div class="ntb-slider-row ntb-fx-row">
+        <label for="sh-fx-gain">White Point (Gain) <output for="sh-fx-gain" id="sh-fx-gain-val" class="ntb-mono">1.00</output></label>
+        <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+          <input id="sh-fx-gain" type="range" min="0.8" max="1" step="0.01" value="1">
+        </div>
+      </div>
+      <div class="ntb-slider-row ntb-fx-row">
+        <label for="sh-fx-gamma">Gamma <output for="sh-fx-gamma" id="sh-fx-gamma-val" class="ntb-mono">1.00</output></label>
+        <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+          <input id="sh-fx-gamma" type="range" min="0.5" max="2" step="0.01" value="1">
+        </div>
+      </div>
+
+      </div>
+    </details>
+
+    <details class="cs-accordion">
+      <summary class="cs-acc-summary">
+        <span>Advanced Shuffle Bounds &amp; Free Shuffle</span>
+        <span class="cs-acc-caret">▸</span>
+      </summary>
+      <div class="cs-acc-body">
+      <h4 class="ntb-subhead" style="margin-top:0">Free Shuffle Bounds</h4>
+      <div class="ntb-bounds-grid">
+        <label>Min H <input id="sh-minh" type="number" min="0" max="360" value="0"></label>
+        <label>Max H <input id="sh-maxh" type="number" min="0" max="360" value="360"></label>
+        <label>Min C <input id="sh-minc" type="number" min="0" max="0.4" step="0.01" value="0"></label>
+        <label>Max C <input id="sh-maxc" type="number" min="0" max="0.4" step="0.01" value="0.3"></label>
+        <label>Min L <input id="sh-minl" type="number" min="0" max="1" step="0.01" value="0.05"></label>
+        <label>Max L <input id="sh-maxl" type="number" min="0" max="1" step="0.01" value="0.98"></label>
+      </div>
+      <div class="ntb-row" style="margin-bottom:0">
+        <button type="button" id="sh-free" class="ntb-ctl">Free Shuffle</button>
+        <button type="button" id="sh-pastel" class="ntb-ctl">Quick Pastel</button>
+      </div>
+      </div>
+    </details>
+  </section>
+
+  <!-- ── Tokens & Site Bridge Panel ── -->
+  <section class="ntb-panel" data-panel="tokens" aria-label="Site and Engine Tokens">
+    <div class="ntb-row" style="justify-content:space-between;margin-bottom:8px">
+      <div id="cs-rack-view-toggle" class="cs-rack-toggle" style="flex:1;margin-bottom:0">
+        <button type="button" class="ntb-chip is-active" data-rack-view="site" aria-pressed="true">Site Tokens</button>
+        <button type="button" class="ntb-chip" data-rack-view="engine" aria-pressed="false">17 Engine Roles</button>
+      </div>
+      <!-- Secondary here: the header Save is the primary action of this view. -->
+      <button type="button" id="tk-save" class="ntb-btn" style="padding:5px 10px">Save</button>
+    </div>
+
+    <div id="cs-site-rack-pane" class="cs-sp-tokens-split">
+      <div class="cs-site-toolbar">
+        <input id="cs-site-search" class="cs-site-search" type="search" placeholder="Search --var, nickname, property...">
+        <div id="cs-site-cats" class="cs-site-cats"></div>
+      </div>
+      <div id="cs-site-token-list" class="cs-site-token-list"></div>
+    </div>
+
+    <div id="cs-engine-rack-pane" hidden>
+      <div class="ntb-row">
+        <button type="button" id="tk-lockall" class="ntb-ctl">Lock All</button>
+        <button type="button" id="tk-unlockall" class="ntb-ctl">Unlock</button>
+        <button type="button" id="tk-sort" class="ntb-ctl">Sort: default</button>
+        <button type="button" id="tk-links-btn" class="ntb-ctl" aria-pressed="true">Links: on</button>
+        <button type="button" id="preview-links-btn" class="ntb-ctl">Link Map</button>
+      </div>
+      <div id="ntb-group-locks" class="ntb-group-locks"></div>
+      <p id="ntb-link-hint" class="ntb-mono" style="margin:0 0 6px">Linked tokens follow their target role automatically.</p>
+      <ul id="ntb-token-list" class="ntb-token-list"></ul>
+    </div>
+  </section>
+
+  <!-- ── Scopes Panel ── -->
+  <section class="ntb-panel" data-panel="scopes" aria-label="Color Scopes">
+    <h2 class="ntb-panel-title">Color Scopes &amp; WCAG</h2>
+
+    <div class="ntb-row">
+      <label class="ntb-check"><input id="sc-show-bg" type="checkbox" checked> Surfaces</label>
+      <label class="ntb-check"><input id="sc-show-accent" type="checkbox" checked> Accents</label>
+      <label class="ntb-check"><input id="sc-show-text" type="checkbox"> Text</label>
+    </div>
+
+    <div class="ntb-scope-tabs" role="tablist">
+      <button type="button" class="ntb-scope-tab is-active" data-scope="vectorscope">Vectorscope</button>
+      <button type="button" class="ntb-scope-tab" data-scope="scatter">L/C Plot</button>
+      <button type="button" class="ntb-scope-tab" data-scope="matrix">WCAG Matrix</button>
+      <button type="button" class="ntb-scope-tab" data-scope="staircase">Elevation</button>
+    </div>
+
+    <div class="ntb-scope-view is-active" data-scope-view="vectorscope">
+      <svg id="sc-vectorscope" class="ntb-vs-svg" viewBox="0 0 300 300"></svg>
+    </div>
+    <div class="ntb-scope-view" data-scope-view="scatter">
+      <div id="sc-scatter" class="ntb-scatter"></div>
+    </div>
+    <div class="ntb-scope-view ntb-matrix-wrap" data-scope-view="matrix">
+      <table id="sc-matrix" class="ntb-matrix"></table>
+    </div>
+    <div class="ntb-scope-view" data-scope-view="staircase">
+      <div id="sc-staircase" class="ntb-staircase"></div>
+    </div>
+  </section>
+
+  <!-- ── Library Panel ── -->
+  <section class="ntb-panel" data-panel="library" aria-label="Theme Library">
+    <h2 class="ntb-panel-title">Saved Scopes &amp; Presets</h2>
+    <div class="ntb-row">
+      <input id="tk-search" class="cs-site-search" type="search" placeholder="Search saved themes, domains, presets...">
+    </div>
+    <div class="ntb-row">
+      <button type="button" id="tk-export" class="ntb-ctl">Export</button>
+      <button type="button" id="tk-import" class="ntb-ctl">Import</button>
+      <button type="button" id="tk-backup" class="ntb-ctl">Backup JSON</button>
+      <button type="button" id="tk-restore" class="ntb-ctl">Restore</button>
+    </div>
+    <div id="ntb-library-list"></div>
+  </section>
+
+  <!-- ── Modals ── -->
+  <div class="ntb-modal" data-modal="save" hidden role="dialog" aria-modal="true" aria-label="Save Theme">
+    <div class="ntb-modal-box">
+      <h3 class="ntb-modal-title">Save Theme <span id="save-mode-badge" class="ntb-badge">DARK</span></h3>
+      <label class="ntb-modal-field">Theme Name <input id="save-name" class="ntb-input" type="text" data-autofocus></label>
+      <label class="ntb-modal-field">Scope
+        <select id="save-scope" class="ntb-select">
+          <option value="path">Exact URL Path</option>
+          <option value="subdomain">Subdomain</option>
+          <option value="domain" selected>Whole Domain</option>
+          <option value="global">Global Fallback</option>
+        </select>
+      </label>
+      <label id="save-path-wrap" class="ntb-modal-field" hidden>Path Prefix <input id="save-path-input" class="ntb-input" type="text" value="/"></label>
+      <div class="ntb-modal-actions">
+        <button type="button" class="ntb-btn ntb-modal-cancel">Cancel</button>
+        <button type="button" id="save-confirm" class="ntb-btn is-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ntb-modal" data-modal="extrapolate" hidden role="dialog" aria-modal="true" aria-label="Reuse Theme">
+    <div class="ntb-modal-box">
+      <h3 class="ntb-modal-title">Copy Theme to Another Scope</h3>
+      <label class="ntb-modal-field">Target Scope
+        <select id="extrap-scope" class="ntb-select">
+          <option value="domain">Domain</option>
+          <option value="subdomain">Subdomain</option>
+          <option value="path">Path</option>
+          <option value="global">Global</option>
+        </select>
+      </label>
+      <label class="ntb-modal-field">Target Hostname <input id="extrap-target" class="ntb-input" type="text" placeholder="e.g. github.com" data-autofocus></label>
+      <label class="ntb-modal-field">Path (if Path scope) <input id="extrap-path" class="ntb-input" type="text" value="/"></label>
+      <div class="ntb-modal-actions">
+        <button type="button" class="ntb-btn ntb-modal-cancel">Cancel</button>
+        <button type="button" id="extrap-confirm" class="ntb-btn is-primary">Copy Independently</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ntb-modal" data-modal="links" hidden role="dialog" aria-modal="true" aria-label="Token Link Map">
+    <div class="ntb-modal-box">
+      <div class="ntb-row" style="justify-content:space-between">
+        <h3 class="ntb-modal-title" style="margin:0">Token Link Map</h3>
+        <button type="button" id="link-clear" class="ntb-ctl">Clear All</button>
+      </div>
+      <ul id="link-editor-list" class="ntb-link-list" style="margin-top:10px"></ul>
+      <div class="ntb-modal-actions">
+        <button type="button" class="ntb-btn is-primary ntb-modal-cancel">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ntb-modal" data-modal="export" hidden role="dialog" aria-modal="true" aria-label="Export Theme">
+    <div class="ntb-modal-box">
+      <h3 class="ntb-modal-title">Export Theme</h3>
+      <div id="export-formats" class="ntb-chip-row">
+        <button type="button" class="ntb-chip is-active" data-format="css" aria-pressed="true">CSS !important</button>
+        <button type="button" class="ntb-chip" data-format="json" aria-pressed="false">Theme JSON</button>
+        <button type="button" class="ntb-chip" data-format="full-json" aria-pressed="false">Full Store</button>
+      </div>
+      <pre id="export-output" class="ntb-pre"></pre>
+      <div class="ntb-modal-actions">
+        <button type="button" class="ntb-btn ntb-modal-cancel">Close</button>
+        <button type="button" id="export-copy" class="ntb-btn is-primary">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ntb-modal" data-modal="import" hidden role="dialog" aria-modal="true" aria-label="Import Theme">
+    <div class="ntb-modal-box">
+      <h3 class="ntb-modal-title">Import Theme</h3>
+      <label class="ntb-modal-field">Format
+        <select id="import-format" class="ntb-select">
+          <option value="json">Theme JSON</option>
+          <option value="css">CSS Custom Properties</option>
+        </select>
+      </label>
+      <label class="ntb-modal-field">Paste JSON or CSS <textarea id="import-text" class="ntb-textarea" rows="6" data-autofocus></textarea></label>
+      <p id="import-status" class="ntb-mono" style="color:var(--red)"></p>
+      <div class="ntb-modal-actions">
+        <button type="button" class="ntb-btn ntb-modal-cancel">Cancel</button>
+        <button type="button" id="import-confirm" class="ntb-btn is-primary">Import</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ntb-modal" data-modal="restore" hidden role="dialog" aria-modal="true" aria-label="Restore Backup">
+    <div class="ntb-modal-box">
+      <h3 class="ntb-modal-title">Restore Full Store Backup</h3>
+      <label class="ntb-modal-field">Choose JSON File <input id="restore-file" type="file" accept=".json,application/json"></label>
+      <label class="ntb-modal-field">Or Paste Backup JSON <textarea id="restore-text" class="ntb-textarea" rows="6"></textarea></label>
+      <p id="restore-status" class="ntb-mono" style="color:var(--red)"></p>
+      <div class="ntb-modal-actions">
+        <button type="button" class="ntb-btn ntb-modal-cancel">Cancel</button>
+        <button type="button" id="restore-confirm" class="ntb-btn is-primary">Restore</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ntb-modal" data-modal="palette" hidden role="dialog" aria-modal="true" aria-label="Palette JSON">
+    <div class="ntb-modal-box">
+      <h3 class="ntb-modal-title">Generated Palette</h3>
+      <pre id="palette-output" class="ntb-pre"></pre>
+      <div class="ntb-modal-actions">
+        <button type="button" class="ntb-btn is-primary ntb-modal-cancel">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ntb-modal" data-modal="new-category" hidden role="dialog" aria-modal="true" aria-label="New Category">
+    <div class="ntb-modal-box">
+      <h3 class="ntb-modal-title">Create Token Category</h3>
+      <label class="ntb-modal-field">Category Name <input id="new-cat-name" class="ntb-input" type="text" placeholder="e.g. Sidebar, Code Block" data-autofocus></label>
+      <div class="ntb-modal-actions">
+        <button type="button" class="ntb-btn ntb-modal-cancel">Cancel</button>
+        <button type="button" id="new-cat-confirm" class="ntb-btn is-primary">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="sc-tooltip" class="sc-tooltip" hidden role="tooltip">
+    <div class="sc-tip-head">
+      <span class="sc-tip-swatch"></span>
+      <span class="sc-tip-title"></span>
+    </div>
+    <dl class="sc-tip-grid"></dl>
+    <div class="sc-tip-verdict"></div>
+    <div class="sc-tip-advice"></div>
+  </div>
+
+  <!-- Persistent footer: Undo/Redo and the one-line status stay reachable from
+       every tab. IDs are unchanged, so shared-studio.js keeps working. -->
+  <footer class="cs-statusbar">
+    <button type="button" id="sh-undo" class="ntb-ctl" disabled>Undo</button>
+    <button type="button" id="sh-redo" class="ntb-ctl" disabled>Redo</button>
+    <p id="sh-status" class="cs-statusbar-status" role="status"></p>
+  </footer>
+
+  <script src="../../vendor/glass/liquid-glass.js" defer></script>
+  <script type="module" src="./sidepanel.js"></script>
+</body>
+</html>

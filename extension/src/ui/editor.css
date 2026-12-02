@@ -1,0 +1,136 @@
+/**
+ * @file editor.css
+ * Responsibility: 3-column resizable workspace layout for the Full Editor Tab (`editor.html`).
+ */
+
+body.cs-editor {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--canvas);
+}
+
+.ntb-root {
+  --ntb-left-size: 372px;
+  --ntb-right-size: 340px;
+  display: grid;
+  grid-template-columns: var(--ntb-left-size) 8px minmax(0, 1fr) 8px var(--ntb-right-size);
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ntb-left,
+.ntb-preview,
+.ntb-right {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.ntb-preview {
+  background: var(--canvas);
+  padding: 14px 16px;
+  overflow-y: auto;
+}
+
+.ntb-left {
+  border-right: 1px solid var(--stroke);
+}
+
+.ntb-right {
+  border-left: 1px solid var(--stroke);
+}
+
+.ntb-resizer {
+  display: grid;
+  place-items: center;
+  background: var(--canvas);
+  cursor: col-resize;
+  touch-action: none;
+  border-left: 1px solid var(--stroke);
+  border-right: 1px solid var(--stroke);
+}
+.ntb-resizer:hover,
+.ntb-resizer[aria-busy="true"] {
+  background: rgba(56, 155, 255, 0.16);
+}
+.ntb-resizer-grip {
+  width: 2px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--stroke-strong);
+}
+
+body.ntb-resizing,
+body.ntb-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+.cs-right-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--stroke);
+  background: var(--surface-2);
+  flex: 0 0 auto;
+}
+
+.cs-right-tab {
+  flex: 1;
+  padding: 6px 8px;
+  border-radius: var(--r-small);
+  border: 1px solid var(--stroke);
+  background: var(--fill-1);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cs-right-tab.is-active {
+  background: var(--fill-3);
+  color: var(--text);
+  border-color: var(--stroke-strong);
+}
+
+.cs-right-pane {
+  display: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+}
+
+.cs-right-pane.is-active {
+  display: block;
+}
+
+.cs-center-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+@media (max-width: 960px) {
+  .ntb-root {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+  .ntb-resizer {
+    display: none;
+  }
+  .ntb-left,
+  .ntb-preview,
+  .ntb-right {
+    border: 0;
+    border-bottom: 1px solid var(--stroke);
+    overflow: visible;
+  }
+}

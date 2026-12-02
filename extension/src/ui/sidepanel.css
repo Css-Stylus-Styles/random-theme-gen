@@ -1,0 +1,81 @@
+/**
+ * @file sidepanel.css
+ * Responsibility: Full-height single-column layout for the Chrome Side Panel:
+ * a calm two-row header (identity + save, then a utility strip), the workflow
+ * tab rows, and the sticky Undo/Redo status footer.
+ */
+
+body.cs-sidepanel {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--canvas);
+}
+
+/* Row 1 = identity + primary Save, row 2 = quiet utilities. Stacking the two
+   rows is what stops the badges and buttons from ever colliding, at any panel
+   width. */
+.cs-sidepanel .cs-header {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+
+.cs-header-identity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* The hostname takes the leftover space and truncates; the badges and Save
+   never shrink. */
+.cs-sidepanel .cs-header-identity .cs-site-host {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  font-size: 13px;
+}
+
+.cs-sidepanel .cs-header-save {
+  flex: 0 0 auto;
+  min-height: 26px;
+  padding: 4px 12px;
+  font-size: 11px;
+}
+
+.cs-header-utility {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* Evenly spaced, equal-width utilities that read as one quiet strip. */
+.cs-header-utility .ntb-ctl {
+  flex: 1 1 0;
+  justify-content: center;
+  padding: 3px 4px;
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cs-sidepanel .cs-pill {
+  font-size: 9px;
+  padding: 2px 5px;
+  flex: 0 0 auto;
+}
+
+.cs-sp-tokens-split {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}

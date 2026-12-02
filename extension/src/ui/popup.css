@@ -1,0 +1,81 @@
+/**
+ * @file popup.css
+ * Responsibility: Compact 360px popup shell styles.
+ */
+
+body.cs-popup {
+  width: 360px;
+  height: auto;
+  min-height: 260px;
+  max-height: 580px;
+  overflow-y: auto;
+  background: var(--canvas);
+}
+
+.cs-pop-body {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* One wide primary action, then a compact secondary strip. */
+.cs-pop-launch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cs-pop-primary {
+  width: 100%;
+  min-height: 38px;
+  font-size: 13px;
+}
+
+.cs-pop-secondary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.cs-pop-card {
+  padding: 10px;
+  border-radius: var(--r-tile);
+  background: var(--surface);
+  border: 1px solid var(--stroke);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cs-pop-card-title {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  margin: 0;
+}
+
+.cs-pop-swatches {
+  display: grid;
+  grid-template-columns: repeat(17, 1fr);
+  height: 18px;
+  border-radius: var(--r-small);
+  overflow: hidden;
+  border: 1px solid var(--stroke-strong);
+}
+
+.cs-pop-presets {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 170px;
+  overflow-y: auto;
+}
+
+.cs-pop-status {
+  font-size: 11px;
+  color: var(--text-2);
+  margin: 0;
+}

@@ -185,8 +185,8 @@ export function adjustOklchWithRole(ok, isAccent, params = {}, stats = null) {
   const gain = clamp(num(params.gain, 1), 0.8, 1);
   const gamma = clamp(num(params.gamma, 1), 0.5, 2);
 
-  const pivotL = stats ? stats.overallPivotL : 0.5;
-  const surfMeanL = stats ? stats.surfaceMeanL : pivotL;
+  const pivotL = Number.isFinite(stats?.overallPivotL) ? stats.overallPivotL : 0.5;
+  const surfMeanL = Number.isFinite(stats?.surfaceMeanL) ? stats.surfaceMeanL : pivotL;
 
   let l = clamp(ok.l + lightShift, 0, 1);
   let c = clamp(ok.c * chromaGain, 0, 0.4);
@@ -243,7 +243,21 @@ export function adjustOklchWithRole(ok, isAccent, params = {}, stats = null) {
   // 7. Warmth.
   if (warmth !== 0) h = normaliseHue(h + warmth * 0.75);
 
-  return { l, c, h, a: ok.a != null ? ok.a : 1 };
+  const out = { l, c, h, a: ok.a != null ? ok.a : 1 };
+  return safeOklchOutput(out, ok);
+}
+
+/**
+ * Guarantee an OKLCH object has finite, clamped numbers; fall back to input
+ * so a math edge case can NEVER emit invalid CSS or revert the live page.
+ */
+export function safeOklchOutput(candidate, fallback) {
+  const fb = fallback || { l: 0.5, c: 0, h: 0, a: 1 };
+  const l = Number.isFinite(candidate?.l) ? clamp(candidate.l, 0, 1) : clamp(fb.l ?? 0.5, 0, 1);
+  const c = Number.isFinite(candidate?.c) ? clamp(candidate.c, 0, 0.4) : clamp(fb.c ?? 0, 0, 0.4);
+  const h = Number.isFinite(candidate?.h) ? normaliseHue(candidate.h) : normaliseHue(fb.h ?? 0);
+  const a = Number.isFinite(candidate?.a) ? clamp(candidate.a, 0, 1) : clamp(fb.a ?? 1, 0, 1);
+  return { l, c, h, a };
 }
 
 /** Transform one colour, resolving its role from an engine key or token meta. */

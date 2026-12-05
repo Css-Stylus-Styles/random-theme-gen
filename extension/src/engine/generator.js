@@ -62,17 +62,6 @@ export const SLIDER_SPEC = {
   'gen-gain': { min: 0.8, max: 1, step: 0.01, format: (v) => v.toFixed(2), param: 'gain' },
   'gen-gamma': { min: 0.5, max: 2, step: 0.01, format: (v) => v.toFixed(2), param: 'gamma' },
   'gen-temp': { min: -100, max: 100, step: 1, format: signedInt, param: 'temperature' },
-  'sh-hue': { min: -180, max: 180, step: 1, format: (v) => String(Math.round(v)) },
-  'sh-chroma': { min: 0, max: 2, step: 0.01, format: (v) => v.toFixed(2) },
-  'sh-light': { min: -0.5, max: 0.5, step: 0.01, format: (v) => v.toFixed(2) },
-  'sh-fx-contrast': { min: 0.5, max: 1.8, step: 0.01, format: (v) => v.toFixed(2) },
-  'sh-fx-separation': { min: 0.5, max: 2, step: 0.01, format: (v) => v.toFixed(2) },
-  'sh-fx-dehaze': { min: 0, max: 0.6, step: 0.01, format: (v) => v.toFixed(2) },
-  'sh-fx-vibrance': { min: -0.5, max: 1, step: 0.01, format: (v) => v.toFixed(2) },
-  'sh-fx-warmth': { min: -30, max: 30, step: 1, format: signedInt },
-  'sh-fx-lift': { min: 0, max: 0.2, step: 0.01, format: (v) => v.toFixed(2) },
-  'sh-fx-gain': { min: 0.8, max: 1, step: 0.01, format: (v) => v.toFixed(2) },
-  'sh-fx-gamma': { min: 0.5, max: 2, step: 0.01, format: (v) => v.toFixed(2) },
 };
 
 export function quantizeSliderValue(id, value) {

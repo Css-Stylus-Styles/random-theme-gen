@@ -889,7 +889,7 @@ export function initStudio(config = {}) {
     const res1 = resolveTheme({ ...themeObject(), [key]: value }, resolverCtx(preserveBorders));
     state.cohesionSig = res1.cohesionSig;
     let next = res1.theme;
-    const floor = activeContrastFloor();
+    const floor = record ? activeContrastFloor() : 0;
     if (floor > 0) {
       const enforced = enforceThemeContrast(next, floor, resolverCtx(preserveBorders));
       const res2 = resolveTheme(enforced, resolverCtx(preserveBorders));
@@ -952,6 +952,13 @@ export function initStudio(config = {}) {
     if (resetFineTune) {
       state.editingThemeId = null;
       state.editingThemeName = null;
+      // Keep the Generator anchored to the freshly shuffled theme so dragging a
+      // gen-* slider can never snap the page back to a stale unrelated seed.
+      const anchor = parseAnyColor(state.themeState['--primary-fill'] || '');
+      if (anchor) {
+        state.paletteParams.hue = Math.round(anchor.h) % 360;
+        state.paletteParams.chroma = clamp(Math.round(anchor.c * 1000) / 1000, 0, 0.4);
+      }
     }
 
     Object.keys(next).forEach((k) => {
@@ -1677,6 +1684,7 @@ export function initStudio(config = {}) {
       applyMany(paletteToTheme(), false, { writeStorage: false, protectLocked: true, render: 'fast' });
     } else {
       renderGenerator();
+      if ($('genux-entry-status')) $('genux-entry-status').textContent = 'Live preview off — click Generate to apply';
     }
   }
 
@@ -2151,6 +2159,9 @@ export function initStudio(config = {}) {
 
   /** Re-run ONLY the layer stack over the cached pre-Fine-Tune projection. */
   function computeFineTunedColors() {
+    if (!state.baseSiteTokens || !Object.keys(state.baseSiteTokens).length) {
+      state.baseSiteTokens = { ...(state.siteTokens || {}) };
+    }
     const base = state.baseSiteTokens || {};
     if (state.baseSiteTokens && (!fineTuneBuffer || fineTuneBuffer.base !== base)) {
       fineTuneBuffer = createFineTuneBuffer(base);
@@ -4176,10 +4187,14 @@ export function initStudio(config = {}) {
       ['minl', 'minLight'],
       ['maxl', 'maxLight'],
     ].forEach(([id, key]) => {
-      $('sh-' + id)?.addEventListener('change', (e) => {
+      const el = $('sh-' + id);
+      if (!el) return;
+      const update = (e) => {
         state.shuffleBounds = sanitizeShuffleBounds({ ...state.shuffleBounds, [key]: e.target.value });
         schedulePersistPrefs();
-      });
+      };
+      el.addEventListener('input', update);
+      el.addEventListener('change', update);
     });
 
     $('sh-free')?.addEventListener('click', () => {

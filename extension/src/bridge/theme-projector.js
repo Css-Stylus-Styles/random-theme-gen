@@ -343,7 +343,10 @@ export function buildFineTuneTokenMeta(classifiedTokens) {
     meta[tok.key] = {
       formatKind: tok.formatKind,
       rawValue: tok.rawValue,
-      isAccent: tok.category === 'Accent' || tok.category === 'Status',
+      isAccent:
+        tok.category === 'Actions' ||
+        tok.category === 'Accent' ||
+        tok.category === 'Status',
     };
   }
   return meta;

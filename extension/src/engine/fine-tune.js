@@ -37,7 +37,7 @@
 
 import { clamp, normaliseHue, oklchToCss, oklchToHex } from './color-math.js';
 import { parseAnyColor, serializeTokenColor } from '../shared/color-formats.js';
-import { ADJUST_DEFAULTS, adjustOklchWithRole, computePaletteStats } from './color-adjust.js';
+import { ADJUST_DEFAULTS, adjustOklchWithRole, computePaletteStats, safeOklchOutput } from './color-adjust.js';
 
 const num = (v, fallback) => (Number.isFinite(v) ? v : fallback);
 
@@ -339,7 +339,7 @@ function makeMaskWeigher(kind, mask) {
  * it takes the projector's accent classification rather than re-resolving keys.
  */
 function transformOklch(ok, o, stats, isAccent) {
-  return adjustOklchWithRole(ok, Boolean(isAccent), o, stats);
+  return safeOklchOutput(adjustOklchWithRole(ok, Boolean(isAccent), o, stats), ok);
 }
 
 /**
@@ -572,7 +572,7 @@ export function applyFineTuneLayers(baseSiteTokens, layers, options = {}) {
   // Palette statistics for the adaptive contrast/separation pivots. Computed
   // once per pass from the PRE-tune colours, so every layer in the stack agrees
   // on the midpoint and a drag can never make the pivot chase itself.
-  const stats = computePaletteStats(entries);
+  const paletteStats = computePaletteStats(entries);
   // Resolve each layer's defaults ONCE; the per-token loop must not allocate.
   const stack = active.map(prepareLayer);
   const out = buffer ? buffer.out : { ...source };
@@ -584,7 +584,7 @@ export function applyFineTuneLayers(baseSiteTokens, layers, options = {}) {
 
   for (let li = 0; li < stack.length; li++) {
     const layer = stack[li];
-    const stats = { count: 0, samples: [] };
+    const matchStats = { count: 0, samples: [] };
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
       if (lockedCount !== 0 && locked.has(entry.key)) continue;
@@ -592,7 +592,7 @@ export function applyFineTuneLayers(baseSiteTokens, layers, options = {}) {
       const w = layer.weigher(current);
       if (w <= 0.001) continue;
 
-      const target = transformOklch(current, layer.offsets, stats, entry.isAccent);
+      const target = transformOklch(current, layer.offsets, paletteStats, entry.isAccent);
       const l = clamp(current.l + (target.l - current.l) * w, 0, 1);
       // Shortest-arc blend so a +170deg shift on a 20deg colour does not sweep
       // the wrong way round the wheel at partial weight.
@@ -603,11 +603,11 @@ export function applyFineTuneLayers(baseSiteTokens, layers, options = {}) {
       const next = { l, c, h, a: current.a != null ? current.a : 1 };
 
       running[i] = next;
-      stats.count += 1;
+      matchStats.count += 1;
       // Only the handful of preview pairs pay for a string here; every other
       // token is serialized once, after the whole stack has settled.
-      if (stats.samples.length < 16) {
-        stats.samples.push({
+      if (matchStats.samples.length < 16) {
+        matchStats.samples.push({
           key: entry.key,
           // "Before" is deliberately the PRE-tune colour: that is what the user
           // is comparing against, not an intermediate layer's output.
@@ -616,7 +616,7 @@ export function applyFineTuneLayers(baseSiteTokens, layers, options = {}) {
         });
       }
     }
-    matchStatsByLayer[layer.id] = stats;
+    matchStatsByLayer[layer.id] = matchStats;
   }
 
   // Single write pass: one serialization and one property write per touched
@@ -626,7 +626,8 @@ export function applyFineTuneLayers(baseSiteTokens, layers, options = {}) {
     const final = running[i];
     if (!final) continue;
     const entry = entries[i];
-    out[entry.key] = serializeTokenColor(final, entry.formatKind, entry.rawValue);
+    const safeFinal = safeOklchOutput(final, entry.ok);
+    out[entry.key] = serializeTokenColor(safeFinal, entry.formatKind, entry.rawValue);
     if (touchedNext) touchedNext.push(i);
   }
   if (buffer) {

@@ -25,6 +25,7 @@ import {
   RANDOMIZE_PARAMS,
 } from '../engine/generator.js';
 import { enforceThemeContrast, resolveTheme } from '../engine/resolver.js';
+import { harmonizeEngineTextLinkContrast } from '../engine/contrast-harmony.js';
 import { projectThemeToSite } from '../bridge/theme-projector.js';
 import { esc } from './studio-views.js';
 
@@ -161,7 +162,10 @@ async function applyEngineTokensToTab(nextEngineTokens, isLiveDraft = true) {
   currentEngineTokens = nextEngineTokens;
   renderSwatches();
 
-  const projected = projectThemeToSite(currentEngineTokens, tabState.tokens || [], mode, siteMeta);
+  const projected = projectThemeToSite(currentEngineTokens, tabState.tokens || [], mode, siteMeta, {
+    contrastFloor: shuffleMode === 'creative' ? 3 : 4.5,
+    shuffleMode,
+  });
   await chrome.tabs
     .sendMessage(cachedTabId, {
       type: MSG.APPLY_LIVE_THEME,
@@ -197,7 +201,12 @@ function runQuickShuffle() {
   const quickCtx = { lockedTokens: new Set(), tokenLinks: {}, currentParams: seed, preserveBorders: Boolean(seed.creative) };
   const res = resolveTheme(generated, quickCtx);
   const enforced = enforceThemeContrast(res.theme, seed.creative ? 3 : 4.5, quickCtx);
-  applyEngineTokensToTab(enforced, true);
+  const harmonized = harmonizeEngineTextLinkContrast(enforced, {
+    lockedTokens: new Set(),
+    minFloor: seed.creative ? 3 : 4.5,
+    mode: shuffleMode || 'full',
+  });
+  applyEngineTokensToTab(harmonized, true);
   $('pop-status').textContent = `Shuffled (${shuffleMode} · ${mode})`;
 }
 

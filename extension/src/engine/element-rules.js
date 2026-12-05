@@ -37,6 +37,7 @@ import {
   getContrastRatio,
   oklchToHex,
 } from './color-math.js';
+import { computeReadingContrastBand, clampOklchToContrastBand } from './contrast-harmony.js';
 
 /** Declaration block selector for the document sheet. Mirrored for shadow DOM. */
 export const ELEMENT_DECL_SELECTOR = ':root, html, body';
@@ -48,13 +49,13 @@ export const ELEMENT_DECL_SELECTOR = ':root, html, body';
 export const ELEMENT_GROUPS = Object.freeze([
   {
     id: 'paragraphs',
-    label: 'Paragraphs',
-    badge: 'p',
+    label: 'Text & Lists',
+    badge: 'p · li',
     role: 'text',
     props: ['color'],
-    selector: 'p, article li, main li, dd',
+    selector: 'p, li, ol, ul, dd, dt',
     sampleSelector: 'p',
-    description: 'Body copy and article paragraphs',
+    description: 'Body copy, lists and reading text',
   },
   {
     id: 'headings',
@@ -312,6 +313,7 @@ export function shuffleElementRuleValues(groupId, {
   mode = 'full',
   contrastOn = true,
   props: customProps = null,
+  refTextCss = null,
 } = {}) {
   const builtin = ELEMENT_GROUP_MAP[groupId];
   const role = builtin ? builtin.role : 'text';
@@ -387,6 +389,27 @@ export function shuffleElementRuleValues(groupId, {
   } else if (role === 'border') {
     const l = isDarkBg ? rand(0.3, 0.52) : rand(0.62, 0.82);
     out['border-color'] = gamutSafeCss(l, rand(0.01, 0.08), hue);
+  }
+
+  // Reading-contrast parity for solo-shuffled links / paragraphs: keep the
+  // rolled colour inside the harmonized band around the page's body text.
+  if (refTextCss && contrastOn && out.color && (groupId === 'links' || groupId === 'paragraphs')) {
+    const ok = parseOklch(out.color);
+    if (ok) {
+      const refRatio = getContrastRatio(pageBgCss, refTextCss);
+      if (Number.isFinite(refRatio) && refRatio >= 2) {
+        const band =
+          groupId === 'links'
+            ? computeReadingContrastBand(refRatio, 4.5, mode)
+            : {
+                minRatio: Math.max(4.5, refRatio * 0.9),
+                maxRatio: Math.min(21, refRatio * 1.1),
+                idealRatio: refRatio,
+              };
+        const adjusted = clampOklchToContrastBand(ok, pageBgCss, band);
+        out.color = gamutSafeCss(adjusted.l, adjusted.c, adjusted.h);
+      }
+    }
   }
 
   return out;

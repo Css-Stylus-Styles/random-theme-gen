@@ -27,6 +27,7 @@
  */
 
 import { parseAnyColor, serializeTokenColor, clamp } from '../shared/color-formats.js';
+import { harmonizeSiteReadingContrast } from '../engine/contrast-harmony.js';
 import { maxSrgbChroma } from '../engine/color-math.js';
 import { applyFineTuneLayers } from '../engine/fine-tune.js';
 import { classifyAllSiteTokens } from './auto-mapper.js';
@@ -315,6 +316,20 @@ export function projectThemeToSite(engineTokens, scannedTokens, siteMode = 'dark
 
   const selectors = options.skipStructure ? null : buildSelectorPayload(classified, siteTokens);
   const bindings = options.skipStructure ? null : buildBindingPayload(classified, siteTokens);
+  // 6.5 Reading contrast parity: harmonize inline link + body text tokens against
+  // the projected page surface. Runs BEFORE Fine-Tune so user Fine-Tune sliders
+  // always win (Fine-Tune is the final pass below).
+  const contrastFloor = options.contrastFloor != null ? options.contrastFloor : 4.5;
+  const shuffleMode = options.shuffleMode || 'full';
+  if (contrastFloor > 0) {
+    siteTokens = harmonizeSiteReadingContrast(siteTokens, classified, engineTokens, {
+      lockedKeys: lockedSet,
+      manualOverrides: manual,
+      minFloor: contrastFloor,
+      mode: shuffleMode === 'pastel' ? 'pastel' : 'full',
+    });
+  }
+
   // 7. Selective Fine-Tune adjustment layers are the FINAL pass: a layer sees
   // exactly what the rest of the pipeline painted (pins, links, manual
   // overrides) so nothing above it can silently undo the user's fixes.

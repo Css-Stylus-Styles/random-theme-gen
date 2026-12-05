@@ -102,6 +102,7 @@ import {
 } from '../engine/resolver.js';
 import { ALL_DEFAULT_CATEGORIES, classifyAllSiteTokens } from '../bridge/auto-mapper.js';
 import { projectThemeToSite, evaluateThemeCoverage, buildFineTuneTokenMeta } from '../bridge/theme-projector.js';
+import { harmonizeEngineTextLinkContrast } from '../engine/contrast-harmony.js';
 import {
   FT_MASK_DEFAULTS,
   FT_OFFSET_DEFAULTS,
@@ -752,6 +753,8 @@ export function initStudio(config = {}) {
       const projected = projectThemeToSite(engine, state.scannedTokens, state.siteMode, projectionMeta(), {
         existingSiteTokens: state.siteTokens,
         fineTuneLayers: state.fineTuneLayers,
+        contrastFloor: activeContrastFloor(),
+        shuffleMode: state.shuffleMode || 'full',
       });
       adoptProjection(projected);
     } else {
@@ -763,6 +766,8 @@ export function initStudio(config = {}) {
         existingSiteTokens: state.siteTokens,
         skipStructure: true,
         fineTuneLayers: state.fineTuneLayers,
+        contrastFloor: activeContrastFloor(),
+        shuffleMode: state.shuffleMode || 'full',
       });
       state.siteTokens = projected.siteTokens || {};
       state.baseSiteTokens = projected.baseSiteTokens || state.siteTokens;
@@ -892,7 +897,12 @@ export function initStudio(config = {}) {
     const floor = record ? activeContrastFloor() : 0;
     if (floor > 0) {
       const enforced = enforceThemeContrast(next, floor, resolverCtx(preserveBorders));
-      const res2 = resolveTheme(enforced, resolverCtx(preserveBorders));
+      const harmonized = harmonizeEngineTextLinkContrast(enforced, {
+        lockedTokens: state.lockedTokens,
+        minFloor: floor,
+        mode: state.shuffleMode || 'full',
+      });
+      const res2 = resolveTheme(harmonized, resolverCtx(preserveBorders));
       state.cohesionSig = res2.cohesionSig;
       next = res2.theme;
     }
@@ -974,6 +984,11 @@ export function initStudio(config = {}) {
     const floor = activeContrastFloor(minContrast);
     if (floor > 0) {
       final = enforceThemeContrast(final, floor, resolverCtx(keepBorders));
+      final = harmonizeEngineTextLinkContrast(final, {
+        lockedTokens: state.lockedTokens,
+        minFloor: floor,
+        mode: state.shuffleMode || 'full',
+      });
     }
     if (protectLocked) {
       final = { ...final };
@@ -1260,7 +1275,12 @@ export function initStudio(config = {}) {
     const floor = activeContrastFloor();
     if (floor > 0) {
       const enforced = enforceThemeContrast(next, floor, resolverCtx(preserveBorders));
-      const res2 = resolveTheme(enforced, resolverCtx(preserveBorders));
+      const harmonized = harmonizeEngineTextLinkContrast(enforced, {
+        lockedTokens: state.lockedTokens,
+        minFloor: floor,
+        mode: state.shuffleMode || 'full',
+      });
+      const res2 = resolveTheme(harmonized, resolverCtx(preserveBorders));
       state.cohesionSig = res2.cohesionSig;
       next = res2.theme;
     }
@@ -3319,6 +3339,8 @@ export function initStudio(config = {}) {
       projectThemeToSite(themeObject(), state.scannedTokens, state.siteMode, projectionMeta(), {
         existingSiteTokens: (draft && draft.siteTokens) || {},
         fineTuneLayers: state.fineTuneLayers,
+        contrastFloor: activeContrastFloor(),
+        shuffleMode: state.shuffleMode || 'full',
       }),
     );
 
@@ -3539,6 +3561,8 @@ export function initStudio(config = {}) {
       projectThemeToSite(themeObject(), state.scannedTokens, state.siteMode, projectionMeta(), {
         existingSiteTokens: {},
         fineTuneLayers: state.fineTuneLayers,
+        contrastFloor: activeContrastFloor(),
+        shuffleMode: state.shuffleMode || 'full',
       }),
     );
     if (state.targetTabId != null) {
@@ -4969,6 +4993,8 @@ export function initStudio(config = {}) {
           projectThemeToSite(themeObject(), state.scannedTokens, state.siteMode, state.siteMeta, {
             existingSiteTokens: state.siteTokens,
             fineTuneLayers: state.fineTuneLayers,
+            contrastFloor: activeContrastFloor(),
+            shuffleMode: state.shuffleMode || 'full',
           }),
         );
         renderHeaderStatus();

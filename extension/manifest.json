@@ -44,6 +44,7 @@
       "js": [
         "src/content/scanner.js",
         "src/content/inspector.js",
+        "src/content/eyedropper.js",
         "src/content/content-main.js"
       ],
       "run_at": "document_idle",

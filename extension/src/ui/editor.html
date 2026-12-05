@@ -28,6 +28,13 @@
   </header>
 
   <div id="cs-notice" class="cs-notice" hidden role="status"></div>
+    <div id="draft-banner" class="cs-draft-banner" hidden role="status">
+      <span id="draft-banner-text">Unsaved draft found</span>
+      <span class="cs-draft-actions">
+        <button type="button" id="draft-restore" class="ntb-ctl">Restore Draft</button>
+        <button type="button" id="draft-discard" class="ntb-ctl">Discard</button>
+      </span>
+    </div>
   <div id="cs-coverage-banner" class="cs-coverage-banner" hidden>
     <span><strong id="cs-coverage-count">0</strong> uncategorized site tokens not covered by preset.</span>
     <button type="button" id="cs-show-missing-btn" class="ntb-ctl">Inspect Uncategorized</button>
@@ -36,11 +43,12 @@
   <main class="ntb-root">
     <!-- ── Left Column: Engine Tools ── -->
     <aside id="ntb-left" class="ntb-left" aria-label="Color Studio Tools">
-      <nav class="cs-tab-grid-4" role="tablist" aria-label="Builder tools">
+      <nav class="cs-tab-grid-5" role="tablist" aria-label="Builder tools">
         <button type="button" class="ntb-tab is-active" role="tab" aria-selected="true" data-selected="" data-value="editor" data-tab="editor">Editor</button>
         <button type="button" class="ntb-tab" role="tab" aria-selected="false" data-value="generator" data-tab="generator">Generate</button>
         <button type="button" class="ntb-tab" role="tab" aria-selected="false" data-value="shuffler" data-tab="shuffler">Shuffle</button>
         <button type="button" class="ntb-tab" role="tab" aria-selected="false" data-value="scopes" data-tab="scopes">Scopes</button>
+        <button type="button" class="ntb-tab" role="tab" aria-selected="false" data-value="finetune" data-tab="finetune">Fine-Tune</button>
       </nav>
 
       <section class="ntb-panel is-active" data-panel="editor">
@@ -272,104 +280,7 @@
           <label class="ntb-mono">Speed <input id="sh-speed" class="ntb-input" type="number" min="1" max="10" value="5" style="width:48px;padding:3px 5px">s</label>
           <label class="ntb-check"><input id="sh-contrast" type="checkbox" checked> WCAG AA</label>
         </div>
-        <details class="cs-accordion">
-          <summary class="cs-acc-summary">
-            <span>Global Tuner (Hue / Chroma / Light)</span>
-            <span class="cs-acc-caret">▸</span>
-          </summary>
-          <div class="cs-acc-body">
-        <div id="sh-scopes" class="ntb-chip-row">
-          <button type="button" class="ntb-chip is-active" data-scope="surface" aria-pressed="true">Surface</button>
-          <button type="button" class="ntb-chip is-active" data-scope="text" aria-pressed="true">Text</button>
-          <button type="button" class="ntb-chip is-active" data-scope="action" aria-pressed="true">Action</button>
-          <button type="button" class="ntb-chip is-active" data-scope="border" aria-pressed="true">Border</button>
-          <button type="button" class="ntb-chip is-active" data-scope="accent" aria-pressed="true">Accent</button>
-          <button type="button" class="ntb-chip is-active" data-scope="status" aria-pressed="true">Status</button>
-        </div>
-        <div class="ntb-slider-row">
-          <label for="sh-hue">Hue Shift <output for="sh-hue" id="sh-hue-val" class="ntb-mono">0°</output></label>
-          <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
-            <input id="sh-hue" type="range" min="-180" max="180" step="1" value="0">
-          </div>
-        </div>
-        <div class="ntb-slider-row">
-          <label for="sh-chroma">Chroma Gain <output for="sh-chroma" id="sh-chroma-val" class="ntb-mono">1.00×</output></label>
-          <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
-            <input id="sh-chroma" type="range" min="0" max="2" step="0.01" value="1">
-          </div>
-        </div>
-        <div class="ntb-slider-row">
-          <label for="sh-light">Lightness Shift <output for="sh-light" id="sh-light-val" class="ntb-mono">0.00</output></label>
-          <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
-            <input id="sh-light" type="range" min="-0.5" max="0.5" step="0.01" value="0">
-          </div>
-        </div>
-
-        <div class="ntb-row" style="margin-bottom:0">
-          <button type="button" id="sh-tune" class="ntb-ctl">Commit Tuner</button>
-          <button type="button" id="sh-tune-reset" class="ntb-ctl">Reset Tuner</button>
-        </div>
-          </div>
-        </details>
-
-        <details class="cs-accordion">
-          <summary id="sh-advanced-btn" class="cs-acc-summary" aria-expanded="false">
-            <span>Colour After-Effects (8)</span>
-            <span class="ntb-disclosure-caret cs-acc-caret">▸</span>
-          </summary>
-          <div id="sh-advanced" class="cs-acc-body">
-          <div class="ntb-slider-row ntb-fx-row">
-            <label for="sh-fx-contrast">Contrast <output for="sh-fx-contrast" id="sh-fx-contrast-val" class="ntb-mono">1.00×</output></label>
-            <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
-              <input id="sh-fx-contrast" type="range" min="0.5" max="1.8" step="0.01" value="1">
-            </div>
-          </div>
-          <div class="ntb-slider-row ntb-fx-row">
-            <label for="sh-fx-separation">Separation <output for="sh-fx-separation" id="sh-fx-separation-val" class="ntb-mono">1.00×</output></label>
-            <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
-              <input id="sh-fx-separation" type="range" min="0.5" max="2" step="0.01" value="1">
-            </div>
-          </div>
-          <div class="ntb-slider-row ntb-fx-row">
-            <label for="sh-fx-dehaze">Dehaze <output for="sh-fx-dehaze" id="sh-fx-dehaze-val" class="ntb-mono">0.00</output></label>
-            <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
-              <input id="sh-fx-dehaze" type="range" min="0" max="0.6" step="0.01" value="0">
-            </div>
-          </div>
-          <div class="ntb-slider-row ntb-fx-row">
-            <label for="sh-fx-vibrance">Vibrance <output for="sh-fx-vibrance" id="sh-fx-vibrance-val" class="ntb-mono">0.00</output></label>
-            <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
-              <input id="sh-fx-vibrance" type="range" min="-0.5" max="1" step="0.01" value="0">
-            </div>
-          </div>
-          <div class="ntb-slider-row ntb-fx-row">
-            <label for="sh-fx-warmth">Warmth <output for="sh-fx-warmth" id="sh-fx-warmth-val" class="ntb-mono">0°</output></label>
-            <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
-              <input id="sh-fx-warmth" type="range" min="-30" max="30" step="1" value="0">
-            </div>
-          </div>
-          <div class="ntb-slider-row ntb-fx-row">
-            <label for="sh-fx-lift">Black Point (Lift) <output for="sh-fx-lift" id="sh-fx-lift-val" class="ntb-mono">0.00</output></label>
-            <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
-              <input id="sh-fx-lift" type="range" min="0" max="0.2" step="0.01" value="0">
-            </div>
-          </div>
-          <div class="ntb-slider-row ntb-fx-row">
-            <label for="sh-fx-gain">White Point (Gain) <output for="sh-fx-gain" id="sh-fx-gain-val" class="ntb-mono">1.00</output></label>
-            <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
-              <input id="sh-fx-gain" type="range" min="0.8" max="1" step="0.01" value="1">
-            </div>
-          </div>
-          <div class="ntb-slider-row ntb-fx-row">
-            <label for="sh-fx-gamma">Gamma <output for="sh-fx-gamma" id="sh-fx-gamma-val" class="ntb-mono">1.00</output></label>
-            <div class="lg-slider" data-sl-wrap><div class="lg-slider-track"><span class="lg-slider-fill"></span></div><span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
-              <input id="sh-fx-gamma" type="range" min="0.5" max="2" step="0.01" value="1">
-            </div>
-          </div>
-          </div>
-        </details>
-
-        <details class="cs-accordion">
+                        <details class="cs-accordion">
           <summary class="cs-acc-summary">
             <span>Advanced Shuffle Bounds &amp; Free Shuffle</span>
             <span class="cs-acc-caret">▸</span>
@@ -418,6 +329,340 @@
           <div id="sc-staircase" class="ntb-staircase"></div>
         </div>
       </section>
+
+            <!-- Fine-Tune: one adjustment stack for the whole theme or one colour family -->
+      <section class="ntb-panel cs-ft" data-panel="finetune" aria-label="Fine-Tune Selective Colour">
+      <h2 class="ntb-panel-title">Fine-Tune</h2>
+      <!-- One calm sub-pill row instead of another top-level tab: Refine = the
+           token-level Fine-Tune stack plus the semantic Elements layer. -->
+      <nav class="cs-refine-pills" role="tablist" aria-label="Refine by colour or by element">
+      <button type="button" class="ntb-chip is-active" role="tab" aria-selected="true" data-refine-pill="finetune">Fine-Tune</button>
+      <button type="button" class="ntb-chip" role="tab" aria-selected="false" data-refine-pill="elements">Elements</button>
+      </nav>
+
+      <div data-refine-pane="finetune">
+      <p class="cs-ft-sub">Tune the whole theme, or isolate one colour family and leave everything else alone.</p>
+
+      <div class="cs-ft-pickers">
+      <button type="button" id="ft-eyedropper" class="ntb-ctl" title="Sample any pixel on screen through a magnified loupe">Eyedropper</button>
+      <button type="button" id="ft-pick-el" class="ntb-ctl" aria-pressed="false" title="Pick Background / Text / Border from a page element">Pick Element</button>
+      </div>
+
+      <div class="cs-ft-colour-strip">
+      <p class="cs-ft-eyebrow">Page colours &#183; tap one to isolate it</p>
+      <div id="ft-clusters" class="cs-ft-clusters" role="group" aria-label="Colours painted on this page"></div>
+      </div>
+      <div id="ft-kind" class="cs-ft-kind" role="group" aria-label="What to adjust">
+      <button type="button" class="ntb-chip is-active" data-ft-kind="all" aria-pressed="true">All Colors</button>
+      <button type="button" class="ntb-chip" data-ft-kind="hue" aria-pressed="false">Hue Range</button>
+      <button type="button" class="ntb-chip" data-ft-kind="neutral" aria-pressed="false">Neutrals</button>
+      <button type="button" class="ntb-chip" data-ft-kind="color" aria-pressed="false">Picked Color</button>
+      </div>
+
+      <div id="ft-all-scopes" class="cs-ft-scopes" role="group" aria-label="Whole-theme category scope">
+      <p class="cs-ft-eyebrow">Apply to</p>
+      <div class="ntb-chip-row cs-ft-scope-row">
+      <button type="button" class="ntb-chip is-active" data-adj-scope="surface" aria-pressed="true">Surfaces</button>
+      <button type="button" class="ntb-chip is-active" data-adj-scope="text" aria-pressed="true">Text</button>
+      <button type="button" class="ntb-chip is-active" data-adj-scope="action" aria-pressed="true">Actions</button>
+      <button type="button" class="ntb-chip is-active" data-adj-scope="border" aria-pressed="true">Borders</button>
+      <button type="button" class="ntb-chip is-active" data-adj-scope="accent" aria-pressed="true">Accent</button>
+      <button type="button" class="ntb-chip is-active" data-adj-scope="status" aria-pressed="true">Status</button>
+      </div>
+      </div>
+
+      <div class="cs-ft-card cs-ft-primary">
+      <div class="cs-ft-field">
+      <label for="adj-hue">Hue <output for="adj-hue" id="adj-hue-val" class="ntb-mono">0&#176;</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="adj-hue" type="range" min="-180" max="180" step="1" value="0">
+      </div>
+      </div>
+      <div class="cs-ft-field">
+      <label for="adj-chroma">Saturation <output for="adj-chroma" id="adj-chroma-val" class="ntb-mono">1.00&#215;</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="adj-chroma" type="range" min="0" max="2" step="0.01" value="1">
+      </div>
+      </div>
+      <div class="cs-ft-field">
+      <label for="adj-light">Lightness <output for="adj-light" id="adj-light-val" class="ntb-mono">0.00</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="adj-light" type="range" min="-0.5" max="0.5" step="0.01" value="0">
+      </div>
+      </div>
+      <div class="cs-ft-field">
+      <label for="adj-contrast">Contrast <output for="adj-contrast" id="adj-contrast-val" class="ntb-mono">1.00</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="adj-contrast" type="range" min="0.5" max="1.8" step="0.01" value="1">
+      </div>
+      </div>
+      <div class="cs-ft-field">
+      <label for="adj-separation">Separation <output for="adj-separation" id="adj-separation-val" class="ntb-mono">1.00</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="adj-separation" type="range" min="0.4" max="2" step="0.01" value="1">
+      </div>
+      <p class="cs-ft-hint">Pulls surface layers and accents further apart</p>
+      </div>
+      </div>
+
+      <div id="ft-mask-hue" class="cs-ft-mask" hidden>
+      <div class="cs-ft-bar-block">
+      <div class="cs-ft-bar-head">
+      <span class="cs-ft-bar-title">Source</span>
+      <span id="ft-hue-readout" class="cs-ft-readout ntb-mono">Range 345&#176; &#8594; 15&#176; (30&#176; span)</span>
+      </div>
+      <div id="ft-spectrum" class="cs-ft-spectrum" role="group" tabindex="0" aria-label="Hue range (drag the handles)">
+      <span id="ft-feather-left" class="cs-ft-feather"></span>
+      <span id="ft-feather-left-b" class="cs-ft-feather" hidden></span>
+      <span id="ft-spectrum-window" class="cs-ft-window"></span>
+      <span id="ft-spectrum-window-b" class="cs-ft-window" hidden></span>
+      <span id="ft-feather-right" class="cs-ft-feather"></span>
+      <span id="ft-feather-right-b" class="cs-ft-feather" hidden></span>
+      <span id="ft-spectrum-pin" class="cs-ft-pin" hidden></span>
+      <span class="cs-ft-grab" data-ft-handle="move" aria-hidden="true"></span>
+      <span class="cs-ft-handle" data-ft-handle="fl" tabindex="0" role="slider" aria-label="Left feather" aria-valuemin="0" aria-valuemax="60" aria-valuenow="12"></span>
+      <span class="cs-ft-handle" data-ft-handle="start" tabindex="0" role="slider" aria-label="Range start" aria-valuemin="0" aria-valuemax="359" aria-valuenow="345"></span>
+      <span class="cs-ft-handle" data-ft-handle="end" tabindex="0" role="slider" aria-label="Range end" aria-valuemin="0" aria-valuemax="359" aria-valuenow="15"></span>
+      <span class="cs-ft-handle" data-ft-handle="fr" tabindex="0" role="slider" aria-label="Right feather" aria-valuemin="0" aria-valuemax="60" aria-valuenow="12"></span>
+      </div>
+      <div class="cs-ft-bar-head is-out"><span class="cs-ft-bar-title">Output</span></div>
+      <div id="ft-spectrum-out" class="cs-ft-spectrum-out" aria-hidden="true"></div>
+      </div>
+
+      <p class="cs-ft-eyebrow">Quick ranges</p>
+      <div id="ft-hue-presets" class="ntb-chip-row cs-ft-presets">
+      <button type="button" class="ntb-chip" data-ft-hue="all">All</button>
+      <button type="button" class="ntb-chip" data-ft-hue="reds">Reds</button>
+      <button type="button" class="ntb-chip" data-ft-hue="oranges">Oranges</button>
+      <button type="button" class="ntb-chip" data-ft-hue="yellows">Yellows</button>
+      <button type="button" class="ntb-chip" data-ft-hue="greens">Greens</button>
+      <button type="button" class="ntb-chip" data-ft-hue="cyans">Cyans</button>
+      <button type="button" class="ntb-chip" data-ft-hue="blues">Blues</button>
+      <button type="button" class="ntb-chip" data-ft-hue="purples">Purples</button>
+      <button type="button" class="ntb-chip" data-ft-hue="pinks">Pinks</button>
+      </div>
+
+      <div class="cs-ft-pair-row">
+      <div class="cs-ft-field">
+      <label for="ft-hue-center">Range start <output for="ft-hue-center" id="ft-hue-center-val" class="ntb-mono">345&#176;</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="ft-hue-center" type="range" min="0" max="359" step="1" value="345">
+      </div>
+      </div>
+      <div class="cs-ft-field">
+      <label for="ft-hue-spread">Span <output for="ft-hue-spread" id="ft-hue-spread-val" class="ntb-mono">30&#176;</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="ft-hue-spread" type="range" min="0" max="360" step="1" value="30">
+      </div>
+      </div>
+      </div>
+      </div>
+
+      <div id="ft-mask-neutral" class="cs-ft-mask" hidden>
+      <div class="cs-ft-bar-block">
+      <div class="cs-ft-bar-head">
+      <span class="cs-ft-bar-title">Neutrals</span>
+      <span id="ft-neutral-readout" class="cs-ft-readout ntb-mono">L 0.00 &#8594; 0.35</span>
+      </div>
+      <div id="ft-neutral-bar" class="cs-ft-neutral-bar" role="group" aria-label="Neutral lightness band (drag the handles)">
+      <span id="ft-neutral-window" class="cs-ft-window"></span>
+      <span class="cs-ft-grab" data-ft-nhandle="move" aria-hidden="true"></span>
+      <span class="cs-ft-handle" data-ft-nhandle="min" tabindex="0" role="slider" aria-label="Minimum lightness" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0"></span>
+      <span class="cs-ft-handle" data-ft-nhandle="max" tabindex="0" role="slider" aria-label="Maximum lightness" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0.35"></span>
+      <span class="cs-ft-handle is-feather" data-ft-nhandle="feather" tabindex="0" role="slider" aria-label="Lightness feather" aria-valuemin="0" aria-valuemax="0.3" aria-valuenow="0.06"></span>
+      </div>
+      <div class="cs-ft-bar-head is-out"><span class="cs-ft-bar-title">Output</span></div>
+      <div id="ft-neutral-out" class="cs-ft-spectrum-out" aria-hidden="true"></div>
+      </div>
+
+      <p class="cs-ft-eyebrow">Quick bands</p>
+      <div id="ft-neutral-presets" class="ntb-chip-row cs-ft-presets">
+      <button type="button" class="ntb-chip" data-ft-neutral="darks">Darks</button>
+      <button type="button" class="ntb-chip" data-ft-neutral="mids">Mid-grays</button>
+      <button type="button" class="ntb-chip" data-ft-neutral="lights">Lights</button>
+      <button type="button" class="ntb-chip" data-ft-neutral="all">All</button>
+      </div>
+
+      <div class="cs-ft-field">
+      <label for="ft-l-min">Min lightness <output for="ft-l-min" id="ft-l-min-val" class="ntb-mono">0.00</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="ft-l-min" type="range" min="0" max="1" step="0.01" value="0">
+      </div>
+      </div>
+      <div class="cs-ft-field">
+      <label for="ft-l-max">Max lightness <output for="ft-l-max" id="ft-l-max-val" class="ntb-mono">0.35</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="ft-l-max" type="range" min="0" max="1" step="0.01" value="0.35">
+      </div>
+      </div>
+      <div class="cs-ft-field">
+      <label for="ft-l-feather">Lightness feather <output for="ft-l-feather" id="ft-l-feather-val" class="ntb-mono">0.06</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="ft-l-feather" type="range" min="0" max="0.3" step="0.01" value="0.06">
+      </div>
+      </div>
+      </div>
+
+      <div id="ft-mask-color" class="cs-ft-mask" hidden>
+      <div class="cs-ft-bar-block">
+      <div class="cs-ft-picked">
+      <span id="ft-picked-swatch" class="cs-ft-picked-swatch"></span>
+      <code id="ft-picked-label">No colour picked</code>
+      </div>
+      </div>
+      <div class="cs-ft-field">
+      <label for="ft-tolerance">Tolerance <output for="ft-tolerance" id="ft-tolerance-val" class="ntb-mono">0.14</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="ft-tolerance" type="range" min="0.02" max="0.4" step="0.01" value="0.14">
+      </div>
+      </div>
+      </div>
+
+      <div id="ft-tint-promoted" class="cs-ft-tint-promoted" hidden></div>
+
+      <div id="ft-match-preview" class="cs-ft-match" aria-live="polite" hidden></div>
+
+      <details id="ft-polish" class="cs-accordion cs-ft-polish">
+      <summary class="cs-acc-summary">
+      <span>More polish &#183; clarity, vibrance, tint, tone curve</span>
+      <span class="cs-acc-caret" aria-hidden="true">&#8250;</span>
+      </summary>
+      <div class="cs-acc-body">
+      <div class="cs-ft-field">
+      <label for="adj-dehaze">Clarity / Dehaze <output for="adj-dehaze" id="adj-dehaze-val" class="ntb-mono">0.00</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="adj-dehaze" type="range" min="-0.6" max="0.6" step="0.01" value="0">
+      </div>
+      <p class="cs-ft-hint">Matte &#8592; &#8594; Crisp</p>
+      </div>
+      <div class="cs-ft-field">
+      <label for="adj-vibrance">Vibrance <output for="adj-vibrance" id="adj-vibrance-val" class="ntb-mono">0.00</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="adj-vibrance" type="range" min="-0.5" max="1" step="0.01" value="0">
+      </div>
+      </div>
+      <div class="cs-ft-field">
+      <label for="adj-warmth">Warmth <output for="adj-warmth" id="adj-warmth-val" class="ntb-mono">0&#176;</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="adj-warmth" type="range" min="-30" max="30" step="1" value="0">
+      </div>
+      </div>
+      <div id="ft-polish-tint-slot">
+      <div id="ft-tint-group">
+      <div class="cs-ft-field">
+      <label for="adj-tint-hue">Tint hue <output for="adj-tint-hue" id="adj-tint-hue-val" class="ntb-mono">220&#176;</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="adj-tint-hue" type="range" min="0" max="360" step="1" value="220">
+      </div>
+      </div>
+      <div class="cs-ft-field">
+      <label for="adj-tint-chroma">Tint strength <output for="adj-tint-chroma" id="adj-tint-chroma-val" class="ntb-mono">0.000</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="adj-tint-chroma" type="range" min="0" max="0.25" step="0.005" value="0">
+      </div>
+      </div>
+      </div>
+      </div>
+      <div class="cs-ft-field">
+      <label for="adj-lift">Black point (lift) <output for="adj-lift" id="adj-lift-val" class="ntb-mono">0.000</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="adj-lift" type="range" min="0" max="0.2" step="0.005" value="0">
+      </div>
+      </div>
+      <div class="cs-ft-field">
+      <label for="adj-gain">White point (gain) <output for="adj-gain" id="adj-gain-val" class="ntb-mono">1.000</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="adj-gain" type="range" min="0.8" max="1" step="0.005" value="1">
+      </div>
+      </div>
+      <div class="cs-ft-field">
+      <label for="adj-gamma">Gamma <output for="adj-gamma" id="adj-gamma-val" class="ntb-mono">1.00</output></label>
+      <div class="lg-slider" data-sl-wrap>
+      <div class="lg-slider-track"><span class="lg-slider-fill"></span></div>
+      <span class="lg-slider-thumb"><span class="lg-thumb-face"></span></span>
+      <input id="adj-gamma" type="range" min="0.5" max="2" step="0.01" value="1">
+      </div>
+      </div>
+      </div>
+      </details>
+
+      <details id="ft-layers" class="cs-accordion cs-ft-layers-wrap" hidden>
+      <summary class="cs-acc-summary">
+      <span>Layers <span id="ft-layers-count" class="cs-ft-count">0</span></span>
+      <span class="cs-acc-caret" aria-hidden="true">&#8250;</span>
+      </summary>
+      <div class="cs-acc-body">
+      <div class="cs-ft-actions">
+      <button type="button" id="ft-add" class="ntb-btn is-primary">+ New adjustment</button>
+      <button type="button" id="ft-reset-layer" class="ntb-ctl" title="Drop this layer's offsets but keep its selection">Reset</button>
+      </div>
+      <div id="ft-layers-list" class="cs-ft-layers" role="list" aria-label="Adjustment layers"></div>
+      </div>
+      </details>
+      </div>
+
+      <!-- Semantic element layer: p / h1-h6 / a / code / button + custom
+           selectors. Each group owns its own --ntb-el-* variables, so locking
+           Links never freezes paragraph text that shares the same token. -->
+      <div class="cs-el" data-refine-pane="elements" hidden>
+      <p class="cs-ft-sub">Lock the elements you love and they survive every full-page shuffle. Or shuffle just one of them.</p>
+      <div class="cs-el-head">
+      <p class="cs-ft-eyebrow">Page elements</p>
+      <span id="el-count" class="cs-el-pill ntb-mono" title="Element groups overriding the theme">0</span>
+      </div>
+      <ol id="el-list" class="cs-el-list" role="list" aria-label="Semantic element groups"></ol>
+
+      <p class="cs-ft-eyebrow">Custom selector</p>
+      <div class="cs-el-add">
+      <input id="el-sel-input" class="cs-site-search" type="text" placeholder=".infobox, article header" aria-label="Custom CSS selector">
+      <select id="el-sel-kind" class="cs-el-kind" aria-label="What this selector controls">
+      <option value="text">Text</option>
+      <option value="background">Background</option>
+      <option value="border">Border</option>
+      </select>
+      <button type="button" id="el-add" class="ntb-ctl">+ Add</button>
+      </div>
+      <p class="cs-ft-hint">Locked elements stay frozen when you Shuffle the whole page. Click &#8635; on any row to shuffle just that element.</p>
+      <input id="el-color" class="cs-el-color-input" type="color" value="#808080" tabindex="-1" aria-label="Element colour">
+      </div>
+      </section>
+
     </aside>
 
     <div class="ntb-resizer" data-resize="left" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize left panel">
@@ -464,8 +709,15 @@
       </div>
 
       <div class="cs-right-pane" data-right-pane="library">
+        <h2 class="ntb-panel-title">Theme Library</h2>
         <div class="ntb-row">
-          <input id="tk-search" class="cs-site-search" type="search" placeholder="Search saved themes, domains, presets...">
+          <input id="tk-search" class="cs-site-search" type="search" placeholder="Search domains, paths, or theme names...">
+        </div>
+        <div id="lib-mode-pills" class="ntb-chip-row" role="group" aria-label="Library filter">
+          <button type="button" class="ntb-chip is-active" data-lib-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="ntb-chip" data-lib-filter="light" aria-pressed="false">Light</button>
+          <button type="button" class="ntb-chip" data-lib-filter="dark" aria-pressed="false">Dark</button>
+          <button type="button" class="ntb-chip" data-lib-filter="trash" aria-pressed="false">Trash <span id="lib-trash-count">(0)</span></button>
         </div>
         <div class="ntb-row">
           <button type="button" id="tk-export" class="ntb-ctl">Export</button>
@@ -485,23 +737,33 @@
       <label class="ntb-modal-field">Theme Name <input id="save-name" class="ntb-input" type="text" data-autofocus></label>
       <label class="ntb-modal-field">Scope
         <select id="save-scope" class="ntb-select">
-          <option value="path">Exact URL Path</option>
-          <option value="subdomain">Subdomain</option>
-          <option value="domain" selected>Whole Domain</option>
-          <option value="global">Global Fallback</option>
+          <option value="path">Specific /path</option>
+          <option value="subdomain">Exact subdomain</option>
+          <option value="domain" selected>Whole domain</option>
+          <option value="global">Global</option>
         </select>
       </label>
       <label id="save-path-wrap" class="ntb-modal-field" hidden>Path Prefix <input id="save-path-input" class="ntb-input" type="text" value="/"></label>
+      <label class="ntb-modal-field">Mode Section
+        <select id="save-mode-section" class="ntb-select">
+          <option value="dark">Dark section</option>
+          <option value="light">Light section</option>
+        </select>
+      </label>
+      <label class="cs-modal-check"><input id="save-set-active" type="checkbox" checked> Set as active theme for this site &amp; mode</label>
+      <p id="save-hint" class="ntb-mono cs-modal-hint">Saving as a new theme never touches an existing one. Updating snapshots the previous version into Trash first.</p>
       <div class="ntb-modal-actions">
         <button type="button" class="ntb-btn ntb-modal-cancel">Cancel</button>
-        <button type="button" id="save-confirm" class="ntb-btn is-primary">Save</button>
+        <button type="button" id="save-update" class="ntb-btn" hidden>Update theme</button>
+        <button type="button" id="save-confirm" class="ntb-btn is-primary">Save as New Theme</button>
       </div>
     </div>
   </div>
 
-  <div class="ntb-modal" data-modal="extrapolate" hidden role="dialog" aria-modal="true" aria-label="Reuse Theme">
+  <div class="ntb-modal" data-modal="extrapolate" hidden role="dialog" aria-modal="true" aria-label="Adapt Theme">
     <div class="ntb-modal-box">
-      <h3 class="ntb-modal-title">Copy Theme to Another Scope</h3>
+      <h3 class="ntb-modal-title">Adapt Theme to Another Site</h3>
+      <p id="extrap-source" class="ntb-mono cs-modal-hint"></p>
       <label class="ntb-modal-field">Target Scope
         <select id="extrap-scope" class="ntb-select">
           <option value="domain">Domain</option>
@@ -510,11 +772,21 @@
           <option value="global">Global</option>
         </select>
       </label>
-      <label class="ntb-modal-field">Target Hostname <input id="extrap-target" class="ntb-input" type="text" placeholder="e.g. github.com" data-autofocus></label>
+      <label class="ntb-modal-field">Target Hostname <input id="extrap-target" class="ntb-input" type="text" list="extrap-domains" placeholder="e.g. github.com" data-autofocus></label>
+      <datalist id="extrap-domains"></datalist>
       <label class="ntb-modal-field">Path (if Path scope) <input id="extrap-path" class="ntb-input" type="text" value="/"></label>
+      <label class="ntb-modal-field">Mode Section
+        <select id="extrap-mode" class="ntb-select">
+          <option value="dark">Dark section</option>
+          <option value="light">Light section</option>
+        </select>
+      </label>
+      <label class="ntb-modal-field">Theme Name (optional) <input id="extrap-name" class="ntb-input" type="text" placeholder="Leave blank to auto-name"></label>
+      <label class="cs-modal-check"><input id="extrap-activate" type="checkbox" checked> Set as active theme on the target site</label>
+      <p class="ntb-mono cs-modal-hint">Creates an independent copy on the target site. Existing saved themes there are never overwritten.</p>
       <div class="ntb-modal-actions">
         <button type="button" class="ntb-btn ntb-modal-cancel">Cancel</button>
-        <button type="button" id="extrap-confirm" class="ntb-btn is-primary">Copy Independently</button>
+        <button type="button" id="extrap-confirm" class="ntb-btn is-primary">Create Copy</button>
       </div>
     </div>
   </div>
@@ -615,7 +887,12 @@
   <footer class="cs-statusbar">
     <button type="button" id="sh-undo" class="ntb-ctl" disabled>Undo</button>
     <button type="button" id="sh-redo" class="ntb-ctl" disabled>Redo</button>
+    <button type="button" id="sh-history" class="ntb-ctl cs-history-pill" disabled aria-expanded="false" aria-controls="sh-history-pop">History (0)</button>
     <p id="sh-status" class="cs-statusbar-status" role="status"></p>
+    <div id="sh-history-pop" class="cs-history-pop" hidden>
+      <p class="cs-history-head">Visual history</p>
+      <ol id="sh-history-list" class="cs-history-list"></ol>
+    </div>
   </footer>
 
   <script src="../../vendor/glass/liquid-glass.js" defer></script>

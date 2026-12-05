@@ -20,12 +20,18 @@
  *
  * Design notes:
  * - Runs as a classic script at `run_at: document_start` before first paint.
- * - Two style elements, deliberately split by update frequency:
+ * - Three style elements, deliberately split by update frequency:
  *   `#chroma-studio-bindings` is structural (hardcoded selector -> `var(--ntb-*)`
  *   rewiring) and only rewritten when a scan produces new bindings, while
  *   `#chroma-studio-override` holds the live values and is rewritten on every
  *   slider frame. A drag therefore updates hundreds of hardcoded selectors by
  *   touching a handful of custom-property declarations.
+ *   `#chroma-studio-element-rules` is the semantic element layer (Paragraphs,
+ *   Headings, Links, Buttons, custom selectors). It is a PRE-BUILT string built
+ *   by `engine/element-rules.js` and emitted strictly AFTER the override sheet,
+ *   so it ties on specificity and wins by source order. Content scripts are
+ *   classic scripts and cannot import that module, so the UI ships the rendered
+ *   CSS here (`applyElementCss`) and the injector only stores/paints it.
  * - Uses one shared constructed `CSSStyleSheet` so updating a slider repaints
  *   every open Shadow DOM root in a single `replaceSync()` call.
  * - Skips `#chroma-inspector-host` so the Hover Inspector HUD keeps its own
@@ -39,10 +45,58 @@
 
   if (window.__ChromaInjector) return;
 
-  const STORAGE_KEY = 'chroma_studio_v1';
+  const STORAGE_KEY = 'chroma_studio_v2';
+  const LEGACY_STORAGE_KEY = 'chroma_studio_v1';
   const STYLE_ID = 'chroma-studio-override';
   const BINDINGS_ID = 'chroma-studio-bindings';
+  const ELEMENT_STYLE_ID = 'chroma-studio-element-rules';
   const INSPECTOR_HOST_ID = 'chroma-inspector-host';
+  const EYEDROPPER_HOST_ID = 'chroma-eyedropper-host';
+
+  // ---- Extension-context guard --------------------------------------------
+  //
+  // Reloading or updating the unpacked extension invalidates the script world
+  // of every already-open tab: `chrome.runtime.id` disappears and EVERY
+  // `chrome.*` call throws SYNCHRONOUSLY ("Extension context invalidated")
+  // before a `.catch()` can be attached. Our observers and debounce timers keep
+  // firing on that dead context, so a stale YouTube tab would throw on every
+  // SPA mutation until the user happened to refresh it.
+  //
+  // `isContextAlive()` is therefore checked at every entry point, and the first
+  // negative answer tears the stale script down for good.
+  function isContextAlive() {
+    try {
+      return Boolean(typeof chrome !== 'undefined' && chrome && chrome.runtime && chrome.runtime.id);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  let domObserver = null;
+  let announcedTeardown = false;
+
+  /** Stop observing, drop every pending timer, leave the page untouched. */
+  function teardownStaleInjector() {
+    try {
+      if (domObserver) domObserver.disconnect();
+    } catch (_) {}
+    domObserver = null;
+    if (shadowTimer) {
+      clearTimeout(shadowTimer);
+      shadowTimer = 0;
+    }
+    if (stubbornTimer) {
+      clearTimeout(stubbornTimer);
+      stubbornTimer = 0;
+    }
+    pendingRoots.clear();
+    if (!announcedTeardown) {
+      announcedTeardown = true;
+      // One quiet note instead of a stream of exceptions; reloading the page is
+      // the only way to reconnect this tab to the new extension build.
+      console.info('[Chroma Studio] Extension was reloaded - this tab has stopped theming. Reload the page to re-theme it.');
+    }
+  }
 
   // Only longhand color properties may be re-pointed at a token. Shorthands such
   // as `background` or `border` could wipe images or materialize 0px borders.
@@ -132,7 +186,62 @@
     return false;
   }
 
+  /**
+   * Resolve the active theme for this page.
+   *
+   * Schema v2 keeps every saved theme in `themesById` and only the ACTIVE id per
+   * `(scope, mode)` in `activeByScope`, so this walks the pointers in specificity
+   * order and dereferences them. A pre-migration page (only `chroma_studio_v1`
+   * present) falls back to the legacy single-slot scan below.
+   */
   function resolveThemeForUrl(data, url, activeMode) {
+    if (data && data.themesById && data.activeByScope) return resolveActiveV2(data, url, activeMode);
+    return resolveLegacyV1(data, url, activeMode);
+  }
+
+  function resolveActiveV2(data, url, activeMode) {
+    const mode = activeMode === 'light' ? 'light' : 'dark';
+    const parts = parseUrlParts(url);
+    if (!parts.valid) return null;
+    const active = data.activeByScope || {};
+    const themes = data.themesById || {};
+
+    const lookup = (scopeType, scopeKey) => {
+      const slot =
+        scopeType === 'global' ? active.global : active[scopeType] && active[scopeType][scopeKey];
+      const id = slot ? slot[mode] : null;
+      if (!id) return null;
+      const theme = themes[id];
+      if (!theme) return null;
+      // Light and Dark never cross-apply.
+      if ((theme.mode === 'light' ? 'light' : 'dark') !== mode) return null;
+      return { scopeType, scopeKey: scopeType === 'global' ? 'global' : scopeKey, theme };
+    };
+
+    let best = null;
+    for (const scopeKey of Object.keys(active.path || {})) {
+      if (!matchesScope('path', scopeKey, parts)) continue;
+      const hit = lookup('path', scopeKey);
+      if (hit && (!best || scopeKey.length > best.scopeKey.length)) best = hit;
+    }
+    if (best) return best;
+
+    for (const scopeKey of Object.keys(active.subdomain || {})) {
+      if (!matchesScope('subdomain', scopeKey, parts)) continue;
+      const hit = lookup('subdomain', scopeKey);
+      if (hit) return hit;
+    }
+
+    for (const scopeKey of Object.keys(active.domain || {})) {
+      if (!matchesScope('domain', scopeKey, parts)) continue;
+      const hit = lookup('domain', scopeKey);
+      if (hit) return hit;
+    }
+
+    return lookup('global', 'global');
+  }
+
+  function resolveLegacyV1(data, url, activeMode) {
     const mode = activeMode === 'light' ? 'light' : 'dark';
     const parts = parseUrlParts(url);
     if (!parts.valid || !data || !data.themes) return null;
@@ -312,6 +421,10 @@
   let currentSiteTokens = {};
   let currentSelectors = {};
   let currentBindings = [];
+  // Pre-rendered semantic element sheet (document scope) and the shadow-scoped
+  // copy of the token sheet it is appended to.
+  let currentElementCss = '';
+  let currentShadowCss = '';
   let bindingSig = '';
   let currentMeta = null; // { appliedThemeId, scopeType, scopeKey, mode, isLiveDraft }
   let isPaused = false;
@@ -432,10 +545,59 @@
       styleEl.setAttribute('data-chroma-studio', 'true');
       parent.appendChild(styleEl);
     } else if (styleEl.parentNode !== parent || parent.lastElementChild !== styleEl) {
-      // Keep override style at the very end of documentElement so late page styles never win on source order
+      // Keep override style at the very end of documentElement so late page styles never win on source order.
       parent.appendChild(styleEl);
+      // Re-anchoring re-orders the sheets, so the element layer must follow it
+      // back to the end or the two swap places and locks lose the cascade tie.
+      ensureElementStyleElement();
     }
     return styleEl;
+  }
+
+  /** The semantic element sheet, always the LAST child of <html>. */
+  function ensureElementStyleElement() {
+    const parent = document.documentElement || document.head;
+    if (!parent) return null;
+    let el = document.getElementById(ELEMENT_STYLE_ID);
+    if (!el) {
+      el = document.createElement('style');
+      el.id = ELEMENT_STYLE_ID;
+      el.setAttribute('data-chroma-studio', 'element-rules');
+    }
+    if (el.parentNode !== parent || parent.lastElementChild !== el) parent.appendChild(el);
+    return el;
+  }
+
+  /**
+   * Shadow-scoped copy of the element sheet. The generator always starts with
+   * `:root, html, body {` (see `ELEMENT_DECL_SELECTOR` in element-rules.js), so
+   * one substitution is all a shadow root needs; a module test pins the prefix.
+   */
+  function elementShadowCss(css) {
+    if (!css) return '';
+    const prefix = ':root, html, body {';
+    return css.startsWith(prefix) ? ':host, :root {' + css.slice(prefix.length) : css;
+  }
+
+  function refreshShadowSheet() {
+    const sheet = getShadowSheet();
+    if (!sheet) return;
+    const element = elementShadowCss(currentElementCss);
+    const css = currentShadowCss + (element ? `\n${element}` : '');
+    try {
+      sheet.replaceSync(css);
+    } catch (_) {}
+  }
+
+  /**
+   * Paint the pre-rendered semantic element sheet. Zero-lock = zero CSS, so an
+   * untouched page pays nothing beyond an empty <style> node.
+   */
+  function applyElementCss(css) {
+    currentElementCss = typeof css === 'string' ? css : '';
+    const el = ensureElementStyleElement();
+    if (el && el.textContent !== currentElementCss) el.textContent = currentElementCss;
+    refreshShadowSheet();
   }
 
   function normVal(v) {
@@ -516,7 +678,7 @@
     return lastDiagnostics;
   }
 
-  function applyOverrides(siteTokens, selectors, meta, bindings) {
+  function applyOverrides(siteTokens, selectors, meta, bindings, elementCss) {
     currentSiteTokens = siteTokens && typeof siteTokens === 'object' ? { ...siteTokens } : {};
     // `undefined`/`null` means "structure unchanged". A slider drag sends only
     // values, so the selector map and bindings list are reused verbatim.
@@ -541,12 +703,10 @@
       if (styleEl.textContent !== docCss) styleEl.textContent = docCss;
     }
 
-    const sheet = getShadowSheet();
-    if (sheet) {
-      try {
-        sheet.replaceSync(shadowCss);
-      } catch (_) {}
-    }
+    currentShadowCss = shadowCss;
+    // `undefined` means "element layer unchanged", so drag frames never rebuild it.
+    if (typeof elementCss === 'string') currentElementCss = elementCss;
+    applyElementCss(currentElementCss);
     // No DOM walk here on purpose. Shadow roots are adopted once at scan time
     // and incrementally by `domObserver`, and because every root shares ONE
     // CSSStyleSheet the `replaceSync()` above already repaints all of them in
@@ -558,6 +718,7 @@
     currentSiteTokens = {};
     currentSelectors = {};
     currentBindings = [];
+    currentElementCss = '';
     bindingSig = '';
     stubbornKeys = new Set();
     stubbornKeySig = '';
@@ -573,6 +734,9 @@
     // value, leaving zero residue on the page.
     const bindingsEl = document.getElementById(BINDINGS_ID);
     if (bindingsEl) bindingsEl.textContent = '';
+    const elementEl = document.getElementById(ELEMENT_STYLE_ID);
+    if (elementEl) elementEl.textContent = '';
+    currentShadowCss = '';
     const sheet = getShadowSheet();
     if (sheet) {
       try {
@@ -582,11 +746,33 @@
   }
 
   function loadAndApplySaved(modeOverride = null) {
-    if (!chrome?.storage?.local) return Promise.resolve(null);
-    return chrome.storage.local
-      .get([STORAGE_KEY])
+    if (!isContextAlive()) {
+      teardownStaleInjector();
+      return Promise.resolve(null);
+    }
+
+    let req;
+    try {
+      if (!chrome?.storage?.local) return Promise.resolve(null);
+      req = chrome.storage.local.get([STORAGE_KEY, LEGACY_STORAGE_KEY]);
+    } catch (_) {
+      // Synchronous "Extension context invalidated": there is no promise to
+      // catch, so the stale script has to shut itself down here.
+      teardownStaleInjector();
+      return Promise.resolve(null);
+    }
+
+    return Promise.resolve(req)
       .then((res) => {
-        const data = res && res[STORAGE_KEY];
+        if (!isContextAlive()) {
+          teardownStaleInjector();
+          return null;
+        }
+        // v2 is authoritative; v1 is only read when migration has not run yet.
+        const data =
+          (res && res[STORAGE_KEY]) && typeof res[STORAGE_KEY] === 'object'
+            ? res[STORAGE_KEY]
+            : res && res[LEGACY_STORAGE_KEY];
         if (!data) {
           clearOverrides();
           return null;
@@ -616,8 +802,12 @@
               mode: t.mode,
               isLiveDraft: false,
               engineTokens: t.engineTokens || {},
+              elementCss: typeof t.elementCss === 'string' ? t.elementCss : '',
             },
             Array.isArray(t.bindings) ? t.bindings : [],
+            // Saved semantic element layer: applied with the very first paint so
+            // locked Links / custom Headings survive a reload with zero FOUC.
+            typeof t.elementCss === 'string' ? t.elementCss : '',
           );
         } else {
           // Extrapolated theme without pre-baked siteTokens yet: wait for
@@ -630,13 +820,22 @@
             mode: t.mode,
             needsProjection: true,
             engineTokens: t.engineTokens || {},
+            elementRules: t.elementRules || {},
+            elementCss: typeof t.elementCss === 'string' ? t.elementCss : '',
             links: t.links || {},
             locked: t.locked || [],
           };
+          // The element layer is independent of token projection, so it can paint
+          // immediately at document_start instead of waiting for document_idle.
+          if (typeof t.elementCss === 'string' && t.elementCss) applyElementCss(t.elementCss);
         }
         return { paused: false, resolved };
       })
-      .catch(() => null);
+      .catch(() => {
+        // An async rejection here means the port died mid-flight.
+        if (!isContextAlive()) teardownStaleInjector();
+        return null;
+      });
   }
 
   // Watch DOM for newly attached shadow roots and protect our sheets against
@@ -645,10 +844,20 @@
   const pendingRoots = new Set();
   // Our own nodes must never feed the observer, or sheet updates re-trigger
   // adoption (and adoption re-triggers the observer).
-  const IGNORED_NODE_IDS = new Set([STYLE_ID, BINDINGS_ID, INSPECTOR_HOST_ID]);
+  const IGNORED_NODE_IDS = new Set([
+    STYLE_ID,
+    BINDINGS_ID,
+    ELEMENT_STYLE_ID,
+    INSPECTOR_HOST_ID,
+    EYEDROPPER_HOST_ID,
+  ]);
 
   function flushShadowAdoption() {
     shadowTimer = 0;
+    if (!isContextAlive()) {
+      teardownStaleInjector();
+      return;
+    }
     if (pendingRoots.size) {
       for (const node of pendingRoots) {
         if (node.isConnected) adoptShadowRoots(node);
@@ -662,9 +871,15 @@
       if (currentBindings.length) ensureBindingsElement();
       ensureStyleElement();
     }
+    if (currentElementCss) ensureElementStyleElement();
   }
 
-  const domObserver = new MutationObserver((records) => {
+  domObserver = new MutationObserver((records) => {
+    // Cheap first: a stale script must not walk nodes or queue timers.
+    if (!isContextAlive()) {
+      teardownStaleInjector();
+      return;
+    }
     let sawRelevant = false;
     for (let i = 0; i < records.length; i++) {
       const added = records[i].addedNodes;
@@ -687,7 +902,11 @@
     document.addEventListener(
       'DOMContentLoaded',
       () => {
-        if (document.documentElement) {
+        if (!isContextAlive()) {
+          teardownStaleInjector();
+          return;
+        }
+        if (document.documentElement && domObserver) {
           domObserver.observe(document.documentElement, { childList: true, subtree: true });
         }
       },
@@ -700,6 +919,7 @@
 
   window.__ChromaInjector = {
     applyOverrides,
+    applyElementCss,
     clearOverrides,
     recheckSavedTheme: loadAndApplySaved,
     adoptShadowRoots,
@@ -710,6 +930,7 @@
       selectors: { ...currentSelectors },
       bindings: currentBindings.slice(),
       meta: currentMeta ? { ...currentMeta } : null,
+      elementCss: currentElementCss,
       paused: isPaused,
     }),
     setPausedFlag: (v) => {

@@ -43,6 +43,7 @@
   const MSG_FETCH_CSS = 'CS_FETCH_CSS';
   const OVERRIDE_STYLE_ID = 'chroma-studio-override';
   const BINDINGS_STYLE_ID = 'chroma-studio-bindings';
+  const ELEMENT_STYLE_ID = 'chroma-studio-element-rules';
   const INSPECTOR_HOST_ID = 'chroma-inspector-host';
 
   // Safety valves so a giant design system can never freeze the page or blow up
@@ -900,7 +901,7 @@
     // the website's true original colors with zero paint flicker.
     // Both of our own sheets must be off while we measure, otherwise Pass B/C
     // would sample our themed colours as if they were the site's originals.
-    const ownSheets = [OVERRIDE_STYLE_ID, BINDINGS_STYLE_ID]
+    const ownSheets = [OVERRIDE_STYLE_ID, BINDINGS_STYLE_ID, ELEMENT_STYLE_ID]
       .map((id) => document.getElementById(id))
       .filter(Boolean);
     const prevDisabled = ownSheets.map((el) => el.disabled);

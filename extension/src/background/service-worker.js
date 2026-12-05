@@ -131,7 +131,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           message.tokens || [],
           message.mode,
           siteMeta,
-          { existingSiteTokens: resolved.theme.siteTokens || {} },
+          {
+            existingSiteTokens: resolved.theme.siteTokens || {},
+            // Re-apply the saved Fine-Tune stack so selective-colour fixes
+            // survive a reload and a domain extrapolation, with zero FOUC.
+            fineTuneLayers: resolved.theme.fineTuneLayers || [],
+          },
         );
         const coverage = evaluateThemeCoverage(resolved.theme, projected.classifiedTokens);
         sendResponse(
@@ -146,6 +151,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }),
         );
       })
+      .catch((err) => sendResponse(createErrorResponse(err)));
+    return true;
+  }
+
+  if (message.type === MSG.CAPTURE_VIEWPORT_PIXEL_SOURCE) {
+    // The side panel / editor is an extension page, so `sender.tab` is absent and
+    // the UI names the tab it is driving. captureVisibleTab can only run in the
+    // background, which is why the pixels arrive in the page as a PNG data URL
+    // instead of being read there.
+    const tabId = message.tabId ?? sender?.tab?.id;
+    if (tabId == null) {
+      sendResponse(createErrorResponse('No active tab to capture.'));
+      return false;
+    }
+    chrome.tabs
+      .get(tabId)
+      .then((tab) =>
+        chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }).then((dataUrl) => ({ dataUrl })),
+      )
+      .then(({ dataUrl }) => sendResponse(createOkResponse({ dataUrl })))
       .catch((err) => sendResponse(createErrorResponse(err)));
     return true;
   }

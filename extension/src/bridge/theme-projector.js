@@ -28,6 +28,7 @@
 
 import { parseAnyColor, serializeTokenColor, clamp } from '../shared/color-formats.js';
 import { maxSrgbChroma } from '../engine/color-math.js';
+import { applyFineTuneLayers } from '../engine/fine-tune.js';
 import { classifyAllSiteTokens } from './auto-mapper.js';
 
 function lerp(a, b, t) {
@@ -136,7 +137,10 @@ export function projectThemeToSite(engineTokens, scannedTokens, siteMode = 'dark
   const lockedSet = new Set((siteMeta && siteMeta.locked) || []);
   const manual = (siteMeta && siteMeta.manualOverrides) || {};
   const userLinks = (siteMeta && siteMeta.links) || {};
-  const baseSiteTokens = options.existingSiteTokens || {};
+  // Previously-projected values, used only to keep a locked token exactly as the
+  // user pinned it. Named apart from the `baseSiteTokens` we RETURN, which is the
+  // pre-Fine-Tune projection.
+  const existingBase = options.existingSiteTokens || {};
 
   // Pre-compute lightness min/max per scalable category so multi-token scaling
   // spreads cleanly across the engine ramp.
@@ -189,9 +193,9 @@ export function projectThemeToSite(engineTokens, scannedTokens, siteMode = 'dark
 
     // 1. Locked tokens keep existing value (or original)
     if (lockedSet.has(k)) {
-      if (baseSiteTokens[k]) {
-        siteTokens[k] = baseSiteTokens[k];
-        rawProjectedOklch[k] = parseAnyColor(baseSiteTokens[k]) || tok.originalOklch;
+      if (existingBase[k]) {
+        siteTokens[k] = existingBase[k];
+        rawProjectedOklch[k] = parseAnyColor(existingBase[k]) || tok.originalOklch;
       } else if (manual[k]) {
         siteTokens[k] = manual[k];
         rawProjectedOklch[k] = parseAnyColor(manual[k]) || tok.originalOklch;
@@ -311,7 +315,49 @@ export function projectThemeToSite(engineTokens, scannedTokens, siteMode = 'dark
 
   const selectors = options.skipStructure ? null : buildSelectorPayload(classified, siteTokens);
   const bindings = options.skipStructure ? null : buildBindingPayload(classified, siteTokens);
-  return { siteTokens, classifiedTokens: classified, selectors, bindings, uncoveredKeys };
+  // 7. Selective Fine-Tune adjustment layers are the FINAL pass: a layer sees
+  // exactly what the rest of the pipeline painted (pins, links, manual
+  // overrides) so nothing above it can silently undo the user's fixes.
+  const tuned = applyFineTuneToProjection(siteTokens, options.fineTuneLayers, classified, lockedSet);
+  return {
+    siteTokens: tuned.siteTokens,
+    // The pre-Fine-Tune map. Dragging a Fine-Tune slider re-runs only the layer
+    // stack over this, so a drag never re-projects the whole theme.
+    baseSiteTokens: tuned.baseSiteTokens,
+    fineTuneStatsByLayer: tuned.matchStatsByLayer,
+    classifiedTokens: classified,
+    selectors,
+    bindings,
+    uncoveredKeys,
+  };
+}
+
+/**
+ * Per-token serialization hints for the Fine-Tune engine: pages that keep colours
+ * as raw channel triples (`--x: 24 24 27`) must stay raw after an adjustment.
+ */
+export function buildFineTuneTokenMeta(classifiedTokens) {
+  const meta = {};
+  for (const tok of classifiedTokens || []) {
+    if (!tok || !tok.key) continue;
+    meta[tok.key] = {
+      formatKind: tok.formatKind,
+      rawValue: tok.rawValue,
+      isAccent: tok.category === 'Accent' || tok.category === 'Status',
+    };
+  }
+  return meta;
+}
+
+/** Apply the Fine-Tune stack (if any) on top of a finished projection. */
+function applyFineTuneToProjection(siteTokens, layers, classifiedTokens, lockedSet) {
+  const hasLayers = Array.isArray(layers) && layers.some((l) => l && l.enabled !== false);
+  if (!hasLayers) return { siteTokens, baseSiteTokens: siteTokens, matchStatsByLayer: {} };
+  const { siteTokens: tuned, matchStatsByLayer } = applyFineTuneLayers(siteTokens, layers, {
+    tokenMeta: buildFineTuneTokenMeta(classifiedTokens),
+    lockedKeys: lockedSet,
+  });
+  return { siteTokens: tuned, baseSiteTokens: siteTokens, matchStatsByLayer };
 }
 
 /**
@@ -320,12 +366,20 @@ export function projectThemeToSite(engineTokens, scannedTokens, siteMode = 'dark
  * no binding payload. Used on every slider frame so a drag never re-serializes
  * hundreds of rules or sends them over the message port.
  */
-export function projectColorsOnly(engineTokens, classifiedTokens, siteMode = 'dark', siteMeta = null, existingSiteTokens = {}) {
+export function projectColorsOnly(
+  engineTokens,
+  classifiedTokens,
+  siteMode = 'dark',
+  siteMeta = null,
+  existingSiteTokens = {},
+  fineTuneLayers = [],
+) {
   if (!Array.isArray(classifiedTokens) || !classifiedTokens.length) return {};
   const { siteTokens } = projectThemeToSite(engineTokens, null, siteMode, siteMeta, {
     classifiedTokens,
     existingSiteTokens,
     skipStructure: true,
+    fineTuneLayers,
   });
   return siteTokens;
 }

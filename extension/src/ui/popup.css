@@ -70,9 +70,55 @@ body.cs-popup {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-height: 170px;
+  max-height: 300px;
   overflow-y: auto;
 }
+
+/* Long theme sets stay readable: counts in the section header, a short preview
+   per mode, and presets folded away until asked for. */
+.cs-pop-count {
+  color: var(--text-3);
+  font-weight: 600;
+  margin-left: 2px;
+}
+
+.cs-pop-showmore {
+  align-self: flex-start;
+  margin: 1px 0 2px;
+  padding: 3px 9px;
+  border: 1px dashed var(--stroke);
+  border-radius: var(--r-chip);
+  background: transparent;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.cs-pop-showmore:hover { background: var(--fill-1); }
+
+.cs-pop-more {
+  margin-top: 4px;
+  border-top: 1px solid var(--stroke);
+  padding-top: 6px;
+}
+
+.cs-pop-more > summary {
+  list-style: none;
+  cursor: pointer;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-3);
+  font-weight: 700;
+  margin-bottom: 5px;
+}
+
+.cs-pop-more > summary::-webkit-details-marker { display: none; }
+.cs-pop-more > summary::before { content: '\25b8 '; }
+.cs-pop-more[open] > summary::before { content: '\25be '; }
+.cs-pop-more .ntb-theme { margin-bottom: 5px; }
+.cs-pop-more .ntb-theme:last-child { margin-bottom: 0; }
 
 .cs-pop-status {
   font-size: 11px;

@@ -141,8 +141,70 @@ export function matchesScope(scopeType, scopeKey, urlParts) {
  * Resolve the single highest-precedence saved theme matching `(url, activeMode)`.
  * Precedence: path (longest matching path first) > subdomain > domain > global.
  * Strictly filters by `mode === activeMode`.
+ *
+ * Supports both schemas: v2 (`themesById` + `activeByScope` pointers) and the
+ * legacy v1 single-slot maps, so a page rendered before migration still applies.
  */
 export function resolveThemeForUrl(data, url, activeMode) {
+  if (data && data.themesById && data.activeByScope) return resolveActiveV2(data, url, activeMode);
+  return resolveLegacyV1(data, url, activeMode);
+}
+
+/**
+ * v2 resolution: walk `activeByScope` in specificity order and dereference the
+ * pointer into `themesById`. A pointer whose theme no longer exists (or whose
+ * mode does not match the slot) resolves to nothing, never to a wrong theme.
+ */
+function resolveActiveV2(data, url, activeMode) {
+  const mode = activeMode === 'light' ? 'light' : 'dark';
+  const parts = parseUrlParts(url);
+  if (!parts.valid) return null;
+  const active = data.activeByScope || {};
+  const themes = data.themesById || {};
+
+  const lookup = (scopeType, scopeKey) => {
+    const slot =
+      scopeType === 'global'
+        ? active.global
+        : active[scopeType] && active[scopeType][scopeKey];
+    const id = slot ? slot[mode] : null;
+    if (!id) return null;
+    const theme = themes[id];
+    if (!theme) return null;
+    const themeMode = theme.mode === 'light' ? 'light' : 'dark';
+    // Light and Dark never cross-apply, even if a pointer was hand-edited.
+    if (themeMode !== mode) return null;
+    return { scopeType, scopeKey: scopeType === 'global' ? 'global' : scopeKey, theme };
+  };
+
+  // 1. Path scope (most specific, longest path wins on nested paths)
+  let best = null;
+  for (const scopeKey of Object.keys(active.path || {})) {
+    if (!matchesScope('path', scopeKey, parts)) continue;
+    const hit = lookup('path', scopeKey);
+    if (hit && (!best || scopeKey.length > best.scopeKey.length)) best = hit;
+  }
+  if (best) return best;
+
+  // 2. Subdomain scope
+  for (const scopeKey of Object.keys(active.subdomain || {})) {
+    if (!matchesScope('subdomain', scopeKey, parts)) continue;
+    const hit = lookup('subdomain', scopeKey);
+    if (hit) return hit;
+  }
+
+  // 3. Domain scope
+  for (const scopeKey of Object.keys(active.domain || {})) {
+    if (!matchesScope('domain', scopeKey, parts)) continue;
+    const hit = lookup('domain', scopeKey);
+    if (hit) return hit;
+  }
+
+  // 4. Global scope
+  return lookup('global', 'global');
+}
+
+function resolveLegacyV1(data, url, activeMode) {
   const mode = activeMode === 'light' ? 'light' : 'dark';
   const parts = parseUrlParts(url);
   if (!parts.valid || !data || !data.themes) return null;
@@ -191,9 +253,47 @@ export function resolveThemeForUrl(data, url, activeMode) {
 }
 
 /**
- * Return all saved themes matching the given URL, grouped strictly into `light` and `dark`.
- * Used by Popup and Library to show Light and Dark themes separately.
+ * Return ALL saved themes matching the given URL, grouped strictly into `light`
+ * and `dark`, each annotated with `isActive` and its owning scope. This is what
+ * makes every theme for a site reachable in one click from the popup.
  */
+export function listSavedThemesForUrl(data, url) {
+  const result = { light: [], dark: [] };
+  const parts = parseUrlParts(url);
+  if (!parts.valid || !data) return result;
+
+  if (data.themesById && data.activeByScope) {
+    const active = data.activeByScope || {};
+    const pointer = (scopeType, scopeKey, mode) => {
+      if (scopeType === 'global') return active.global ? active.global[mode] || null : null;
+      const slot = active[scopeType] && active[scopeType][scopeKey];
+      return slot ? slot[mode] || null : null;
+    };
+    for (const theme of Object.values(data.themesById)) {
+      if (!theme || !theme.scopeKey) continue;
+      if (!matchesScope(theme.scopeType, theme.scopeKey, parts)) continue;
+      const mode = theme.mode === 'light' ? 'light' : 'dark';
+      result[mode].push({
+        scopeType: theme.scopeType,
+        scopeKey: theme.scopeKey,
+        theme,
+        isActive: pointer(theme.scopeType, theme.scopeKey, mode) === theme.id,
+      });
+    }
+    const rank = { path: 0, subdomain: 1, domain: 2, global: 3 };
+    for (const mode of ['light', 'dark']) {
+      result[mode].sort(
+        (a, b) =>
+          rank[a.scopeType] - rank[b.scopeType] || String(a.theme.name).localeCompare(String(b.theme.name)),
+      );
+    }
+    return result;
+  }
+
+  return listMatchingScopesForUrl(data, url);
+}
+
+/** Legacy v1 listing, kept so pre-migration payloads still render. */
 export function listMatchingScopesForUrl(data, url) {
   const result = { light: [], dark: [] };
   const parts = parseUrlParts(url);

@@ -31,6 +31,7 @@
 
   const HOST_ID = 'chroma-inspector-host';
   const MSG_PICKED = 'INSPECTOR_TOKEN_PICKED';
+  const MSG_COLOR_PICKED = 'CS_INSPECTOR_COLOR_PICKED';
   const MSG_CLOSED = 'INSPECTOR_CLOSED';
 
   const COLOR_PROPS = [
@@ -55,6 +56,7 @@
   let locked = false;
   let lockedElement = null;
   let selectedTokenKey = null;
+  let selectedColorHex = null;
   let hostEl = null;
   let shadowRoot = null;
   let hoverBoxEl = null;
@@ -112,6 +114,17 @@
         .hud-el { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #2997ff; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .hud-badge { font-size: 10px; padding: 2px 7px; border-radius: 999px; background: rgba(255, 55, 95, 0.22); color: #ff8099; border: 1px solid rgba(255, 55, 95, 0.45); white-space: nowrap; }
         .hud-hint { font-size: 10px; color: #97979d; margin-bottom: 6px; }
+        .hud-colors { display: flex; gap: 6px; margin-bottom: 8px; }
+        .color-chip {
+          flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 5px;
+          padding: 5px 6px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14);
+          background: rgba(255,255,255,0.06); color: #f5f5f7; font: inherit; font-size: 10px;
+          cursor: pointer; text-align: left;
+        }
+        .color-chip:hover { background: rgba(255,255,255,0.14); }
+        .color-chip.is-selected { border-color: #0a84ff; background: rgba(10, 132, 255, 0.22); }
+        .color-chip i { width: 14px; height: 14px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.25); flex: 0 0 auto; }
+        .color-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .hud-list { display: flex; flex-direction: column; gap: 5px; max-height: 220px; overflow-y: auto; }
         .hud-row {
           display: flex; align-items: center; gap: 8px; width: 100%;
@@ -383,6 +396,44 @@
     return s;
   }
 
+  /** `rgb()`/`rgba()` -> `#rrggbb`, or null when the value is not an opaque-ish colour. */
+  function toHexColor(css) {
+    const m = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+%?))?\s*\)$/i.exec(
+      String(css || '').trim(),
+    );
+    if (!m) return null;
+    const hex2 = (v) =>
+      Math.max(0, Math.min(255, Math.round(parseFloat(v))))
+        .toString(16)
+        .padStart(2, '0');
+    return '#' + hex2(m[1]) + hex2(m[2]) + hex2(m[3]);
+  }
+
+  /**
+   * The element's ACTUAL rendered colours, straight from `getComputedStyle`.
+   * This is the escape hatch that works on pages where the painted colour comes
+   * from a nested `var()` chain, an inherited style, or a hardcoded rule the
+   * scanner classified but the variable graph cannot trace.
+   */
+  function computedColorChips(el) {
+    const cs = getComputedStyle(el);
+    const out = [];
+    const add = (role, label, value, visible) => {
+      if (!visible) return;
+      const raw = String(value || '').trim();
+      if (!raw || raw === 'none' || /^rgba\(\s*0,\s*0,\s*0,\s*0\s*\)$/.test(raw)) return;
+      const hex = toHexColor(raw);
+      if (!hex) return;
+      if (out.some((c) => c.hex === hex)) return;
+      out.push({ role, label, hex, css: raw });
+    };
+    add('background', 'Background', cs.backgroundColor, true);
+    add('text', 'Text', cs.color, true);
+    const hasBorder = ['Top', 'Right', 'Bottom', 'Left'].some((s) => parseFloat(cs['border' + s + 'Width']) > 0);
+    add('border', 'Border', cs.borderTopColor, hasBorder);
+    return out;
+  }
+
   function renderHud(el, items, clientX, clientY, usageCount = null) {
     ensureHost();
     const r = el.getBoundingClientRect();
@@ -428,12 +479,31 @@
         </div>`
       : '';
 
+    const colors = computedColorChips(el);
+    const colorsHtml = colors.length
+      ? `<div class="hud-colors">${colors
+          .map(
+            (c) =>
+              `<button type="button" class="color-chip${
+                selectedColorHex === c.hex ? ' is-selected' : ''
+              }" data-pick-color="${c.hex}" data-color-role="${c.role}" title="${escapeHtml(
+                `${c.role}: ${c.css}`,
+              )}"><i style="background:${c.css}"></i><span>${c.label}</span></button>`,
+          )
+          .join('')}</div>`
+      : '';
+
     hudEl.innerHTML = `
       <div class="hud-head">
         <span class="hud-el">${escapeHtml(formatElementLabel(el))}</span>
         ${badgeHtml}
       </div>
-      <div class="hud-hint">${locked ? 'Click a token row to map all elements & focus in studio' : 'Click element to lock & map usage · Esc to exit'}</div>
+      <div class="hud-hint">${
+        locked
+          ? 'Click a colour to Fine-Tune it, or a token row to edit that variable'
+          : 'Click element to lock · Esc to exit'
+      }</div>
+      ${colorsHtml}
       <div class="hud-list">${rowsHtml}</div>
       ${actionsHtml}
     `;
@@ -452,6 +522,7 @@
 
   function pickToken(tokenKey, el, items, clientX, clientY) {
     selectedTokenKey = tokenKey;
+    selectedColorHex = null;
     const count = highlightTokenUsage(tokenKey);
     renderHud(el, items, clientX, clientY, count);
     try {
@@ -461,6 +532,19 @@
         usageCount: count,
       });
     } catch (_) {}
+  }
+
+  /**
+   * Hand the studio a rendered colour (not a variable). The studio converts it to
+   * OKLCH and opens Fine-Tune pre-targeted at that colour family.
+   */
+  function pickColor(hex, role, el, clientX, clientY) {
+    selectedColorHex = hex;
+    selectedTokenKey = null;
+    try {
+      chrome.runtime.sendMessage({ type: MSG_COLOR_PICKED, hex, role: role || 'color' });
+    } catch (_) {}
+    if (el) renderHud(el, elementTokens(el), clientX, clientY, null);
   }
 
   function onMouseMove(e) {
@@ -475,10 +559,16 @@
     if (!active) return;
     // Allow clicks inside locked HUD buttons/rows
     if (hostEl && e.composedPath().includes(hudEl)) {
-      const btn = e.composedPath().find((n) => n && n.dataset && (n.dataset.pickToken || n.dataset.hudAct));
+      const btn = e
+        .composedPath()
+        .find((n) => n && n.dataset && (n.dataset.pickToken || n.dataset.hudAct || n.dataset.pickColor));
       if (btn) {
         e.preventDefault();
         e.stopPropagation();
+        if (btn.dataset.pickColor) {
+          pickColor(btn.dataset.pickColor, btn.dataset.colorRole, lockedElement, e.clientX, e.clientY);
+          return;
+        }
         if (btn.dataset.hudAct === 'unlock') {
           locked = false;
           lockedElement = null;
@@ -552,6 +642,7 @@
     locked = false;
     lockedElement = null;
     selectedTokenKey = null;
+    selectedColorHex = null;
     document.removeEventListener('mousemove', onMouseMove, true);
     document.removeEventListener('click', onClick, true);
     document.removeEventListener('keydown', onKeyDown, true);

@@ -34,6 +34,9 @@ export const MSG = Object.freeze({
   TAB_TOKENS_UPDATED: 'CS_TAB_TOKENS_UPDATED',
   TAB_MODE_CHANGED: 'CS_TAB_MODE_CHANGED',
   INSPECTOR_TOKEN_PICKED: 'CS_INSPECTOR_TOKEN_PICKED',
+  // A rendered Background / Text / Border swatch was clicked in the inspector HUD.
+  // Feeds the Fine-Tune tab a colour family, bypassing the variable chain entirely.
+  INSPECTOR_COLOR_PICKED: 'CS_INSPECTOR_COLOR_PICKED',
   INSPECTOR_CLOSED: 'CS_INSPECTOR_CLOSED',
 
   // UI <-> UI sync (when Popup, Side Panel, and Editor Tab are open together)
@@ -42,6 +45,16 @@ export const MSG = Object.freeze({
 
   // UI -> Background
   GET_ACTIVE_TAB_INFO: 'UI_GET_ACTIVE_TAB_INFO',
+  // Capture the target tab's viewport as a PNG data URL so the eyedropper can
+  // read real pixels (chrome.tabs.captureVisibleTab needs the background context).
+  CAPTURE_VIEWPORT_PIXEL_SOURCE: 'UI_CAPTURE_VIEWPORT_PIXEL_SOURCE',
+
+  // UI -> Content: mount the pixel-loupe eyedropper with the captured image.
+  START_EYEDROPPER: 'UI_START_EYEDROPPER',
+  CANCEL_EYEDROPPER: 'UI_CANCEL_EYEDROPPER',
+  // Content -> UI: a pixel was sampled (or the loupe was dismissed).
+  EYEDROPPER_COLOR_PICKED: 'CS_EYEDROPPER_COLOR_PICKED',
+  EYEDROPPER_CLOSED: 'CS_EYEDROPPER_CLOSED',
 });
 
 export function createOkResponse(data = {}) {

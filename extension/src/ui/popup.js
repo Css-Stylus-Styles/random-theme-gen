@@ -6,8 +6,15 @@
  */
 
 import { MSG } from '../shared/protocol.js';
-import { loadStore, saveStore, getSiteMeta, siteMetaKeyForUrl, setHostPaused } from '../shared/storage.js';
-import { resolveThemeForUrl } from '../shared/scopes.js';
+import {
+  loadStore,
+  saveStore,
+  getSiteMeta,
+  siteMetaKeyForUrl,
+  setHostPaused,
+  setActiveThemeForScope,
+} from '../shared/storage.js';
+import { resolveThemeForUrl, listSavedThemesForUrl, describeScope } from '../shared/scopes.js';
 import { TOKENS, PRESETS } from '../engine/presets.js';
 import {
   normalizeGeneratorParams,
@@ -62,26 +69,90 @@ function renderHeader() {
   pauseBtn.setAttribute('aria-pressed', String(!tabState.paused));
 }
 
-function renderPresets() {
+// Saved themes shown per mode before a "Show all" toggle appears. With 15-20
+// themes on one site the popup must stay a short, scannable list, not a scroll
+// through every row.
+const POPUP_PREVIEW_LIMIT = 5;
+const expandedModes = new Set();
+
+/** Active theme first, then most recently saved, then A-Z. */
+const byActiveThenRecent = (a, b) =>
+  Number(Boolean(b.isActive)) - Number(Boolean(a.isActive)) ||
+  (Number(b.theme.updatedAt) || 0) - (Number(a.theme.updatedAt) || 0) ||
+  String(a.theme.name).localeCompare(String(b.theme.name));
+
+/**
+ * ALL saved themes for this site, split strictly into Dark and Light sections,
+ * with the active one flagged and pinned first. Switching between two themes on
+ * the same site is one click straight from the toolbar, and no theme is ever
+ * replaced by another.
+ */
+function renderSavedThemes() {
   const host = $('pop-presets');
   if (!host || !tabState) return;
   const mode = tabState.siteMode === 'light' ? 'light' : 'dark';
-  const items = [...(store?.vault || []), ...PRESETS].filter((p) => !p.mode || p.mode === mode);
-  host.innerHTML = items
-    .map((p) => {
-      const tk = p.engineTokens || p.tokens || {};
-      return `<div class="ntb-theme">
-        <div class="ntb-theme-swatches">
-          <i style="background:${esc(tk['--app-bg'] || '#000')}"></i>
-          <i style="background:${esc(tk['--surface-1'] || '#000')}"></i>
-          <i style="background:${esc(tk['--primary-fill'] || '#000')}"></i>
-        </div>
-        <button type="button" class="ntb-theme-main" data-preset-id="${esc(p.id)}">
-          <span class="cs-theme-name">${esc(p.name)}</span>
-        </button>
-      </div>`;
-    })
-    .join('');
+  const saved = listSavedThemesForUrl(store, tabState.url);
+  const parts = [];
+
+  const rowHtml = (it, m) => {
+    const tk = it.theme.engineTokens || {};
+    return `<div class="ntb-theme${it.isActive ? ' is-active' : ''}${m !== mode ? ' is-mode-mismatch' : ''}">
+      <div class="ntb-theme-swatches">
+        <i style="background:${esc(tk['--app-bg'] || '#000')}"></i>
+        <i style="background:${esc(tk['--surface-1'] || '#000')}"></i>
+        <i style="background:${esc(tk['--primary-fill'] || '#000')}"></i>
+      </div>
+      <button type="button" class="ntb-theme-main" data-use-theme="${esc(it.theme.id)}" title="${it.isActive ? 'Active on this site' : 'Make this the active theme'}">
+        <span class="cs-theme-name">${esc(it.theme.name)}</span>
+        <span class="cs-scope-tag">${esc(describeScope(it.scopeType, it.scopeKey))}</span>
+      </button>
+      ${it.isActive ? '<span class="cs-lib-active">Active</span>' : ''}
+    </div>`;
+  };
+
+  for (const m of ['dark', 'light']) {
+    const items = (saved[m] || []).slice().sort(byActiveThenRecent);
+    if (!items.length) continue;
+    const expanded = expandedModes.has(m) || items.length <= POPUP_PREVIEW_LIMIT;
+    const shown = expanded ? items : items.slice(0, POPUP_PREVIEW_LIMIT);
+    parts.push(
+      `<div class="ntb-category">Saved \u00b7 ${m === 'dark' ? 'Dark' : 'Light'} <span class="cs-pop-count">${items.length}</span></div>`,
+    );
+    parts.push(shown.map((it) => rowHtml(it, m)).join(''));
+    if (items.length > POPUP_PREVIEW_LIMIT) {
+      parts.push(
+        `<button type="button" class="cs-pop-showmore" data-pop-more="${m}" aria-expanded="${expanded}">${
+          expanded ? 'Show less' : `Show all ${items.length}`
+        }</button>`,
+      );
+    }
+  }
+
+  const presets = PRESETS.filter((p) => !p.mode || p.mode === mode);
+  if (presets.length) {
+    parts.push(
+      `<details class="cs-pop-more">
+        <summary>Built-in presets \u00b7 ${mode === 'light' ? 'Light' : 'Dark'} <span class="cs-pop-count">${presets.length}</span></summary>
+        ${presets
+          .map((p) => {
+            const tk = p.engineTokens || p.tokens || {};
+            return `<div class="ntb-theme">
+              <div class="ntb-theme-swatches">
+                <i style="background:${esc(tk['--app-bg'] || '#000')}"></i>
+                <i style="background:${esc(tk['--surface-1'] || '#000')}"></i>
+                <i style="background:${esc(tk['--primary-fill'] || '#000')}"></i>
+              </div>
+              <button type="button" class="ntb-theme-main" data-preset-id="${esc(p.id)}">
+                <span class="cs-theme-name">${esc(p.name)}</span>
+              </button>
+            </div>`;
+          })
+          .join('')}
+      </details>`,
+    );
+  }
+
+  host.innerHTML = parts.length ? parts.join('') : '<p class="cs-lib-empty">No themes saved for this site yet.</p>';
 }
 
 async function applyEngineTokensToTab(nextEngineTokens, isLiveDraft = true) {
@@ -163,7 +234,7 @@ async function initPopup() {
         }
         renderHeader();
         renderSwatches();
-        renderPresets();
+        renderSavedThemes();
       } else {
         throw new Error('No state');
       }
@@ -230,10 +301,38 @@ async function initPopup() {
     $('pop-status').textContent = 'Reverted to saved/original.';
   });
 
-  $('pop-presets')?.addEventListener('click', (e) => {
+  $('pop-presets')?.addEventListener('click', async (e) => {
+    const moreBtn = e.target.closest?.('[data-pop-more]');
+    if (moreBtn) {
+      const m = moreBtn.dataset.popMore;
+      if (expandedModes.has(m)) expandedModes.delete(m);
+      else expandedModes.add(m);
+      renderSavedThemes();
+      return;
+    }
+
+    const useBtn = e.target.closest?.('[data-use-theme]');
+    if (useBtn) {
+      const theme = store?.themesById?.[useBtn.dataset.useTheme];
+      if (!theme) return;
+      // Only the active pointer moves; every other saved theme stays intact.
+      store = await setActiveThemeForScope(theme.scopeType, theme.scopeKey, theme.mode, theme.id);
+      if (cachedTabId != null) {
+        await chrome.tabs.sendMessage(cachedTabId, { type: MSG.RELOAD_SAVED_THEME }).catch(() => {});
+      }
+      const siteMode = tabState.siteMode === 'light' ? 'light' : 'dark';
+      if (theme.mode === siteMode && theme.engineTokens) {
+        currentEngineTokens = { ...theme.engineTokens };
+        renderSwatches();
+      }
+      renderSavedThemes();
+      $('pop-status').textContent = `"${theme.name}" is now active.`;
+      return;
+    }
+
     const btn = e.target.closest?.('[data-preset-id]');
     if (!btn) return;
-    const p = [...(store?.vault || []), ...PRESETS].find((x) => x.id === btn.dataset.presetId);
+    const p = PRESETS.find((x) => x.id === btn.dataset.presetId);
     if (!p) return;
     applyEngineTokensToTab({ ...(p.engineTokens || p.tokens) }, true);
     $('pop-status').textContent = `Applied "${p.name}".`;

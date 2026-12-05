@@ -21,6 +21,8 @@ import { clamp, parseOklch, hexToOklch, isGamutClipped, getContrastRatio } from 
 import { parseAnyColor, formatOklchAs } from '../shared/color-formats.js';
 import { ALL_DEFAULT_CATEGORIES } from '../bridge/auto-mapper.js';
 import { describeScope } from '../shared/scopes.js';
+import { listThemesGroupedByDomain } from '../shared/storage.js';
+import { describeFineTuneOffsets } from '../engine/fine-tune.js';
 
 export const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -432,97 +434,300 @@ export function renderCanonicalTokensMarkup(state) {
   return { rowsHtml: rows.join(''), groupPillsHtml: groupPills };
 }
 
-export function renderLibraryMarkup(store, presets, searchQuery, activeSiteMode) {
-  const q = (searchQuery || '').toLowerCase();
-  const savedItems = [];
+/**
+ * Domain-first Library: every saved theme grouped under its domain, with strict
+ * Light and Dark sections. Each row carries Use / Off / Edit / Adapt / Dup /
+ * Delete, so switching between two themes on the same site is one click and an
+ * older theme is never implicitly replaced by a save.
+ */
+const LIBRARY_PREVIEW_LIMIT = 4;
 
-  const byScope = (store && store.themes && store.themes.byScope) || {};
-  for (const scopeType of ['path', 'subdomain', 'domain']) {
-    const map = byScope[scopeType] || {};
-    for (const [scopeKey, modesObj] of Object.entries(map)) {
-      for (const mode of ['dark', 'light']) {
-        const entry = modesObj && modesObj[mode];
-        if (entry) {
-          savedItems.push({
-            ...entry,
-            scopeType,
-            scopeKey,
-            mode,
-            section: mode === 'dark' ? 'Saved · Dark' : 'Saved · Light',
-            isSavedScope: true,
-          });
-        }
-      }
-    }
+/** Active theme first, then most recently touched, then A–Z. */
+const byActiveThenRecent = (a, b) =>
+  Number(Boolean(b.isActive)) - Number(Boolean(a.isActive)) ||
+  (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0) ||
+  String(a.name).localeCompare(String(b.name));
+
+export function renderLibraryMarkup(store, presets, options = {}) {
+  const {
+    query = '',
+    activeSiteMode = 'dark',
+    currentDomain = '',
+    filter = 'all',
+    collapsed = new Set(),
+    expandedSections = new Set(),
+    expandedRows = new Set(),
+    trash = false,
+  } = options;
+
+  if (trash) return renderTrashMarkup(store);
+
+  const q = String(query || '').toLowerCase();
+  const groups = listThemesGroupedByDomain(store, query).map((g) => ({ ...g }));
+  // The current website is pinned to the top; the rest stay alphabetical with
+  // `Global themes` last (the grouping helper already orders them that way).
+  if (currentDomain) {
+    const idx = groups.findIndex((g) => g.domainKey === currentDomain);
+    if (idx > 0) groups.unshift(...groups.splice(idx, 1));
   }
-  const gMap = (store && store.themes && store.themes.global) || {};
-  for (const mode of ['dark', 'light']) {
-    if (gMap[mode]) {
-      savedItems.push({
-        ...gMap[mode],
-        scopeType: 'global',
-        scopeKey: 'global',
-        mode,
-        section: mode === 'dark' ? 'Saved · Dark' : 'Saved · Light',
-        isSavedScope: true,
-      });
-    }
-  }
 
-  const vaultItems = ((store && store.vault) || []).map((t) => ({
-    ...t,
-    section: `Vault · ${t.mode === 'light' ? 'Light' : 'Dark'}`,
-  }));
-  const presetItems = (presets || []).map((t) => ({
-    ...t,
-    section: `Presets · ${t.mode === 'light' ? 'Light' : 'Dark'}`,
-  }));
+  const showLight = filter !== 'dark';
+  const showDark = filter !== 'light';
 
-  const all = [...savedItems, ...vaultItems, ...presetItems].filter((t) => {
-    if (!q) return true;
-    const hay = `${t.name || ''} ${t.section || ''} ${t.scopeKey || ''} ${t.mode || ''}`.toLowerCase();
-    return hay.includes(q);
+  const visibleGroups = groups.filter((g) => {
+    if (filter === 'all') return true;
+    return filter === 'light' ? g.lightThemes.length > 0 : g.darkThemes.length > 0;
   });
 
-  const cats = {};
-  all.forEach((t) => {
-    const c = t.section || 'Uncategorized';
-    (cats[c] = cats[c] || []).push(t);
-  });
+  const presetItems = (presets || []).filter(
+    (p) => !q || `${p.name || ''} preset ${p.mode || ''}`.toLowerCase().includes(q),
+  );
 
-  if (!all.length) return `<div class="cs-lib-empty">No matching themes found.</div>`;
+  if (!visibleGroups.length && !presetItems.length) {
+    return `<div class="cs-lib-empty">No matching themes. Clear the search, or save a theme first.</div>`;
+  }
 
-  return Object.keys(cats)
+  const scopeChip = (theme) =>
+    theme.scopeType === 'domain'
+      ? 'Whole domain'
+      : theme.scopeType === 'subdomain'
+        ? 'Subdomain'
+        : theme.scopeType === 'path'
+          ? 'Path'
+          : 'Global';
+
+  // One primary action stays on the row; the rest live behind a ⋯ toggle so a
+  // site with 20 themes reads as a list instead of a wall of buttons.
+  const renderRow = (theme) => {
+    const tokens = theme.engineTokens || {};
+    const mismatch = activeSiteMode && theme.mode && theme.mode !== activeSiteMode;
+    const title = mismatch
+      ? `Saved for ${theme.mode} mode (the site is ${activeSiteMode})`
+      : theme.isActive
+        ? 'This theme is active'
+        : 'Make this the active theme';
+    const adapted =
+      theme.adaptedFrom && theme.adaptedFrom.themeName
+        ? `<span class="cs-lib-tag" title="Adapted from ${esc(theme.adaptedFrom.themeName)}">Adapted</span>`
+        : '';
+    const toolsOpen = expandedRows.has(theme.id);
+    return `<div class="cs-lib-theme${theme.isActive ? ' is-active' : ''}${mismatch ? ' is-mode-mismatch' : ''}${toolsOpen ? ' is-tools-open' : ''}" data-theme-id="${esc(theme.id)}">
+      <div class="cs-lib-row">
+        <span class="cs-lib-strip" aria-hidden="true">
+          <i style="background:${esc(tokens['--app-bg'] || '#101012')}"></i>
+          <i style="background:${esc(tokens['--surface-1'] || '#1c1c1f')}"></i>
+          <i style="background:${esc(tokens['--primary-fill'] || '#0071e3')}"></i>
+        </span>
+        <span class="cs-lib-theme-body">
+          <span class="cs-lib-theme-name">${esc(theme.name)}${theme.isActive ? ' <span class="cs-lib-active">Active</span>' : ''}</span>
+          <span class="cs-lib-theme-meta">${esc(scopeChip(theme))}${theme.revision > 1 ? ` \u00b7 rev ${theme.revision}` : ''}${theme.fineTuneLayers && theme.fineTuneLayers.length ? ` \u00b7 ${theme.fineTuneLayers.length} adjust` : ''}</span>
+        </span>
+        ${adapted}
+        <span class="cs-lib-actions">
+          ${
+            theme.isActive
+              ? `<button type="button" class="ntb-ctl cs-lib-btn is-on" data-lib-off="1" data-scope-type="${esc(theme.scopeType)}" data-scope-key="${esc(theme.scopeKey)}" data-mode="${esc(theme.mode)}" title="Turn this theme off for these pages without deleting it">Off</button>`
+              : `<button type="button" class="ntb-ctl cs-lib-btn" data-lib-use="${esc(theme.id)}" title="${esc(title)}">Use</button>`
+          }
+          <button type="button" class="ntb-ctl cs-lib-btn cs-lib-more" data-lib-more="${esc(theme.id)}" aria-expanded="${toolsOpen}" aria-label="${toolsOpen ? 'Hide' : 'Show'} actions for ${esc(theme.name)}" title="More actions">\u22ef</button>
+        </span>
+      </div>
+      <div class="cs-lib-tools"${toolsOpen ? '' : ' hidden'}>
+        <button type="button" class="ntb-ctl cs-lib-btn" data-lib-edit="${esc(theme.id)}" title="Load this theme into the studio">Edit</button>
+        <button type="button" class="ntb-ctl cs-lib-btn" data-lib-adapt="${esc(theme.id)}" title="Copy this theme onto another domain without overwriting anything there">Adapt</button>
+        <button type="button" class="ntb-ctl cs-lib-btn" data-lib-dup="${esc(theme.id)}" title="Duplicate in the same scope">Duplicate</button>
+        <button type="button" class="ntb-ctl cs-lib-btn cs-lib-del" data-lib-del="${esc(theme.id)}" title="Move to Trash; restore it from the Trash pill">Move to Trash</button>
+      </div>
+    </div>`;
+  };
+
+  const renderSection = (group, mode) => {
+    const all = (mode === 'light' ? group.lightThemes : group.darkThemes).slice().sort(byActiveThenRecent);
+    if (!all.length) return '';
+    const sectionKey = `${group.domainKey}::${mode}`;
+    // A search always shows every hit; otherwise long sections start as a short
+    // preview with the active theme pinned to the top.
+    const expanded = Boolean(q) || expandedSections.has(sectionKey) || all.length <= LIBRARY_PREVIEW_LIMIT;
+    const shown = expanded ? all : all.slice(0, LIBRARY_PREVIEW_LIMIT);
+    const hiddenCount = all.length - shown.length;
+    const toggle =
+      all.length > LIBRARY_PREVIEW_LIMIT
+        ? `<button type="button" class="cs-lib-showmore" data-lib-show-more="${esc(sectionKey)}" aria-expanded="${expanded}">${
+            hiddenCount > 0 ? `Show all ${all.length}` : 'Show less'
+          }</button>`
+        : '';
+    return `<section class="cs-lib-section" data-lib-section="${mode}">
+      <h4 class="cs-lib-section-head">
+        <span class="cs-lib-section-icon" aria-hidden="true">${mode === 'light' ? '\u2600' : '\u263e'}</span>
+        <span>${mode === 'light' ? 'Light Mode' : 'Dark Mode'}</span>
+        <span class="cs-lib-section-count">${shown.length}${hiddenCount > 0 ? `/${all.length}` : ''}</span>
+      </h4>
+      <div class="cs-lib-themes">${shown.map(renderRow).join('')}</div>
+      ${toggle}
+    </section>`;
+  };
+
+  const groupCards = visibleGroups
+    .map((group) => {
+      const isCurrent = Boolean(currentDomain) && group.domainKey === currentDomain;
+      // A search opens every matching domain, so hits are never hidden behind a
+      // collapsed caret.
+      const isCollapsed = !q && collapsed.has(group.domainKey);
+      // The mode the site is in right now leads; the other follows.
+      const leadMode = activeSiteMode === 'light' ? 'light' : 'dark';
+      const sectionFor = (m) =>
+        (m === 'light' ? showLight : showDark) ? renderSection(group, m) : '';
+      const body = sectionFor(leadMode) + sectionFor(leadMode === 'light' ? 'dark' : 'light');
+      // A collapsed card still says which theme is applied, so 20 domains never
+      // hide the one answer that matters.
+      const activeNames = [...(group.activeDarkIds || []), ...(group.activeLightIds || [])]
+        .map((id) => (store && store.themesById ? store.themesById[id] : null))
+        .filter(Boolean)
+        .map((t) => t.name);
+      const activeTag = activeNames.length
+        ? `<span class="cs-lib-on" title="Active on this domain">\u25cf ${esc(activeNames[0])}${
+            activeNames.length > 1 ? ` +${activeNames.length - 1}` : ''
+          }</span>`
+        : '';
+      return `<div class="cs-lib-group${isCurrent ? ' is-current' : ''}" data-lib-domain="${esc(group.domainKey)}">
+        <button type="button" class="cs-lib-group-head" data-lib-toggle-domain="${esc(group.domainKey)}" aria-expanded="${!isCollapsed}">
+          <span class="cs-lib-caret" aria-hidden="true">${isCollapsed ? '\u25b8' : '\u25be'}</span>
+          <span class="cs-lib-group-lines">
+            <span class="cs-lib-group-title">
+              <span class="cs-lib-domain">${esc(group.label)}</span>
+              ${isCurrent ? '<span class="cs-lib-current">Current site</span>' : ''}
+            </span>
+            <span class="cs-lib-group-meta">
+              ${activeTag}
+              <span class="cs-lib-counts">${group.lightThemes.length} Light \u00b7 ${group.darkThemes.length} Dark</span>
+            </span>
+          </span>
+        </button>
+        ${isCollapsed ? '' : `<div class="cs-lib-group-body">${body}</div>`}
+      </div>`;
+    })
+    .join('');
+
+  const presetsCard = presetItems.length
+    ? `<details class="cs-lib-presets">
+        <summary class="cs-lib-group-head">
+          <span class="cs-lib-caret" aria-hidden="true">\u25be</span>
+          <span class="cs-lib-domain">Built-in Presets</span>
+          <span class="cs-lib-counts">${presetItems.length}</span>
+        </summary>
+        <div class="cs-lib-presets-body">
+          ${presetItems
+            .map((p) => {
+              const tk = p.engineTokens || p.tokens || {};
+              return `<div class="cs-lib-theme">
+                <span class="cs-lib-strip" aria-hidden="true">
+                  <i style="background:${esc(tk['--app-bg'] || '#101012')}"></i>
+                  <i style="background:${esc(tk['--surface-1'] || '#1c1c1f')}"></i>
+                  <i style="background:${esc(tk['--primary-fill'] || '#0071e3')}"></i>
+                </span>
+                <span class="cs-lib-theme-body">
+                  <span class="cs-lib-theme-name">${esc(p.name)}</span>
+                  <span class="cs-lib-theme-meta">Preset \u00b7 ${esc(p.mode === 'light' ? 'Light' : 'Dark')}</span>
+                </span>
+                <span class="cs-lib-actions">
+                  <button type="button" class="ntb-ctl cs-lib-btn" data-lib-load-preset="${esc(p.id)}">Load</button>
+                </span>
+              </div>`;
+            })
+            .join('')}
+        </div>
+      </details>`
+    : '';
+
+  return `${groupCards}${presetsCard}`;
+}
+
+/** Trash & snapshots: 1-click Restore, plus Empty Trash. */
+export function renderTrashMarkup(store) {
+  const items = Array.isArray(store && store.trash) ? store.trash : [];
+  if (!items.length) {
+    return `<div class="cs-lib-empty">Trash is empty. Deleted themes and pre-update snapshots appear here, ready to restore.</div>`;
+  }
+  const reasonLabel = {
+    deleted: 'Deleted',
+    'before-overwrite': 'Before update',
+    'before-import': 'Before import',
+  };
+  return `<div class="cs-lib-trash-head">
+      <span class="cs-lib-counts">${items.length} saved version${items.length === 1 ? '' : 's'}</span>
+      <button type="button" class="ntb-ctl" data-lib-empty-trash="1">Empty Trash</button>
+    </div>
+    <div class="cs-lib-trash">
+      ${items
+        .map((snap) => {
+          const theme = snap.theme || {};
+          const tokens = theme.engineTokens || {};
+          const when = new Date(Number(snap.trashedAt) || Date.now()).toLocaleString();
+          return `<div class="cs-lib-theme cs-lib-trash-item">
+            <span class="cs-lib-strip" aria-hidden="true">
+              <i style="background:${esc(tokens['--app-bg'] || '#101012')}"></i>
+              <i style="background:${esc(tokens['--surface-1'] || '#1c1c1f')}"></i>
+              <i style="background:${esc(tokens['--primary-fill'] || '#0071e3')}"></i>
+            </span>
+            <span class="cs-lib-theme-body">
+              <span class="cs-lib-theme-name">${esc(theme.name || 'Untitled theme')}</span>
+              <span class="cs-lib-theme-meta">${esc(describeScope(theme.scopeType, theme.scopeKey))} \u00b7 ${esc(theme.mode === 'light' ? 'Light' : 'Dark')} \u00b7 ${esc(when)}</span>
+            </span>
+            <span class="cs-lib-tag">${esc(reasonLabel[snap.reason] || 'Snapshot')}</span>
+            <span class="cs-lib-actions">
+              <button type="button" class="ntb-ctl cs-lib-btn" data-lib-restore="${esc(snap.snapshotId)}" title="Restore this version as a theme">Restore</button>
+            </span>
+          </div>`;
+        })
+        .join('')}
+    </div>`;
+}
+
+/**
+ * The stacked Fine-Tune adjustment layers, newest last. Each row is three sibling
+ * buttons (enable, select, delete) rather than nested buttons so the markup stays
+ * valid HTML and every control is independently focusable.
+ */
+export function renderFineTuneLayersMarkup(layers, activeId, stats) {
+  const list = Array.isArray(layers) ? layers : [];
+  if (!list.length) {
+    return `<p class="cs-ft-empty">No adjustments yet. Eyedrop a colour or pick a range, then move a slider.</p>`;
+  }
+  return list
+    .map((layer, i) => {
+      const on = layer.id === activeId;
+      const off = layer.enabled === false;
+      const count = (stats && stats[layer.id] && stats[layer.id].count) || 0;
+      const name = layer.label || `Layer ${i + 1}`;
+      return `<div class="cs-ft-layer${on ? ' is-active' : ''}${off ? ' is-off' : ''}" role="listitem">
+        <button type="button" class="cs-ft-layer-toggle" data-ft-toggle="${esc(layer.id)}" aria-pressed="${!off}" title="${off ? 'Enable' : 'Disable'} this adjustment">${off ? 'Off' : 'On'}</button>
+        <button type="button" class="cs-ft-layer-main" data-ft-layer="${esc(layer.id)}" aria-current="${on ? 'true' : 'false'}">
+          <span class="cs-ft-layer-name">${esc(name)}</span>
+          <span class="cs-ft-layer-meta">${esc(describeFineTuneOffsets(layer))}${count ? ` \u00b7 ${count} token${count === 1 ? '' : 's'}` : ''}</span>
+        </button>
+        <button type="button" class="cs-ft-layer-del" data-ft-del="${esc(layer.id)}" aria-label="Delete ${esc(name)}">\u00d7</button>
+      </div>`;
+    })
+    .join('');
+}
+
+/**
+ * Cluster chips: neutrals dark -> light, then the hue wheel. The OKLCH numbers ride
+ * on data attributes so a click needs no lookup table.
+ */
+export function renderFineTuneClustersMarkup(clusters) {
+  const list = Array.isArray(clusters) ? clusters : [];
+  if (!list.length) {
+    return `<p class="cs-ft-empty">No painted colours yet \u2014 rescan the page first.</p>`;
+  }
+  return list
     .map(
-      (cat) =>
-        `<div class="ntb-category">${esc(cat)}</div>` +
-        cats[cat]
-          .map((t) => {
-            const tokens = t.engineTokens || t.tokens || {};
-            const mismatch = activeSiteMode && t.mode && t.mode !== activeSiteMode;
-            const scopeTag = t.isSavedScope ? `<span class="cs-scope-tag">${esc(describeScope(t.scopeType, t.scopeKey))}</span>` : '';
-            const extraAttr = t.isSavedScope
-              ? `data-scope-type="${esc(t.scopeType)}" data-scope-key="${esc(t.scopeKey)}" data-mode="${esc(t.mode)}"`
-              : `data-load="${esc(t.id)}"`;
-            return `<div class="ntb-theme ${mismatch ? 'is-mode-mismatch' : ''}">
-              <div class="ntb-theme-swatches">
-                <i style="background:${esc(tokens['--app-bg'] || '#000')}"></i>
-                <i style="background:${esc(tokens['--surface-1'] || '#000')}"></i>
-                <i style="background:${esc(tokens['--primary-fill'] || '#000')}"></i>
-              </div>
-              <button type="button" class="ntb-theme-main" ${extraAttr} title="${mismatch ? `Built for ${t.mode} mode (site is ${activeSiteMode})` : 'Apply theme'}">
-                <span class="cs-theme-name">${esc(t.name)}</span>
-                ${scopeTag}
-              </button>
-              ${t.isSavedScope ? `<button type="button" class="ntb-ctl cs-extrap-btn" data-extrap-id="${esc(t.id)}" ${extraAttr} title="Extrapolate to another domain">Reuse</button>` : ''}
-              ${
-                t.isPreset
-                  ? ''
-                  : `<button type="button" class="ntb-theme-del" data-del="${esc(t.id)}" ${extraAttr} aria-label="Delete ${esc(t.name)}">×</button>`
-              }
-            </div>`;
-          })
-          .join(''),
+      (c) =>
+        `<button type="button" class="cs-ft-cluster${c.isNeutral ? ' is-neutral' : ''}" data-ft-cluster="${esc(
+          c.id,
+        )}" data-hex="${esc(c.hex)}" data-l="${c.oklch.l}" data-c="${c.oklch.c}" data-h="${c.oklch.h}" title="${esc(
+          c.hex,
+        )} \u00b7 ${c.count} token${c.count === 1 ? '' : 's'}"><i style="background:${esc(c.css)}"></i><span>${c.count}</span></button>`,
     )
     .join('');
 }

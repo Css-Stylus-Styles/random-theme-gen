@@ -43,7 +43,53 @@
     RELOAD_SAVED_THEME: 'UI_RELOAD_SAVED_THEME',
     TAB_TOKENS_UPDATED: 'CS_TAB_TOKENS_UPDATED',
     TAB_MODE_CHANGED: 'CS_TAB_MODE_CHANGED',
+    APPLY_ELEMENT_RULES: 'UI_APPLY_ELEMENT_RULES',
+    SAMPLE_ELEMENT_COLORS: 'UI_SAMPLE_ELEMENT_COLORS',
+    ELEMENT_MATCH_COUNTS: 'UI_ELEMENT_MATCH_COUNTS',
   };
+
+  /**
+   * Sample what a semantic element group looks like on screen RIGHT NOW, so
+   * "Lock Links" freezes the exact colour the user is admiring. Skips hidden
+   * nodes (mobile-only nav, collapsed menus) and transparent values.
+   */
+  function sampleLiveElementGroupColors(selector, props) {
+    let el = null;
+    try {
+      const candidates = document.querySelectorAll(selector);
+      for (let i = 0; i < Math.min(candidates.length, 40); i += 1) {
+        const node = candidates[i];
+        const rect = node.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          el = node;
+          break;
+        }
+      }
+    } catch (_) {
+      return null;
+    }
+    if (!el) return null;
+    const cs = getComputedStyle(el);
+    const sampled = {};
+    for (const prop of Array.isArray(props) ? props : ['color']) {
+      const raw = cs.getPropertyValue(prop);
+      if (raw && raw !== 'rgba(0, 0, 0, 0)' && raw !== 'transparent') sampled[prop] = raw.trim();
+    }
+    return Object.keys(sampled).length ? sampled : null;
+  }
+
+  /** Count matches per selector, tolerating invalid custom selectors. */
+  function countElementMatches(selectors) {
+    const counts = {};
+    for (const [id, selector] of Object.entries(selectors || {})) {
+      try {
+        counts[id] = document.querySelectorAll(selector).length;
+      } catch (_) {
+        counts[id] = -1;
+      }
+    }
+    return counts;
+  }
 
   let state = {
     url: location.href,
@@ -58,10 +104,62 @@
     liveDraft: null, // { engineTokens, siteTokens, selectors, links, locked, appliedThemeName, scopeType, scopeKey, isLiveDraft, coverage }
   };
 
+  // ---- Extension-context guard --------------------------------------------
+  //
+  // Reloading/updating the unpacked extension invalidates this document's script
+  // world: `chrome.runtime.id` is gone and `chrome.runtime.sendMessage` throws
+  // SYNCHRONOUSLY, so observers keep firing into a dead context. Every entry
+  // point checks liveness and a stale script tears itself down once.
+  function isContextAlive() {
+    try {
+      return Boolean(typeof chrome !== 'undefined' && chrome && chrome.runtime && chrome.runtime.id);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  let rescanTimer = null;
+  let modeTimer = null;
+  let headObserver = null;
+  let modeObserver = null;
+  let bodyModeObserver = null;
+  let announcedTeardown = false;
+
+  /** Disconnect every observer and drop every pending timer. */
+  function teardownStaleContentScript() {
+    [headObserver, modeObserver, bodyModeObserver].forEach((obs) => {
+      try {
+        if (obs) obs.disconnect();
+      } catch (_) {}
+    });
+    headObserver = null;
+    modeObserver = null;
+    bodyModeObserver = null;
+    if (rescanTimer) {
+      clearTimeout(rescanTimer);
+      rescanTimer = null;
+    }
+    if (modeTimer) {
+      clearTimeout(modeTimer);
+      modeTimer = null;
+    }
+    if (!announcedTeardown) {
+      announcedTeardown = true;
+      // One quiet note, then silence: no timers, no observers, no exceptions.
+      console.info('[Chroma Studio] Extension was reloaded - this tab has stopped theming. Reload the page to re-theme it.');
+    }
+  }
+
   function sendRuntimeSafe(msg) {
+    if (!isContextAlive()) {
+      teardownStaleContentScript();
+      return Promise.resolve(null);
+    }
     try {
       return chrome.runtime.sendMessage(msg).catch(() => null);
     } catch {
+      // Synchronous "Extension context invalidated" (no promise to catch).
+      teardownStaleContentScript();
       return Promise.resolve(null);
     }
   }
@@ -111,10 +209,15 @@
             coverage: r.coverage,
           },
           r.bindings || [],
+          // Reload path: the theme's pre-rendered element sheet paints with the
+          // first projected frame instead of waiting for the studio to open.
+          typeof r.theme.elementCss === 'string' ? r.theme.elementCss : '',
         );
         state.liveDraft = {
           engineTokens: r.theme.engineTokens || {},
           siteTokens: r.siteTokens,
+          elementRules: r.theme.elementRules || {},
+          elementCss: r.theme.elementCss || '',
           selectors: r.selectors,
           bindings: r.bindings || [],
           links: r.theme.links || {},
@@ -133,6 +236,8 @@
       state.liveDraft = {
         engineTokens: r.theme.engineTokens || {},
         siteTokens: r.theme.siteTokens || {},
+        elementRules: r.theme.elementRules || {},
+        elementCss: r.theme.elementCss || '',
         selectors: r.theme.selectors || {},
         bindings: r.theme.bindings || [],
         links: r.theme.links || {},
@@ -160,6 +265,10 @@
 
   let scanning = false;
   async function runScan(replaceAll = true) {
+    if (!isContextAlive()) {
+      teardownStaleContentScript();
+      return getSerializableState();
+    }
     if (scanning) return getSerializableState();
     scanning = true;
     try {
@@ -232,19 +341,32 @@
   }
 
   // ---- SPA, Stylesheet, and Mode-switch Observers ----
-  let rescanTimer = null;
-  let modeTimer = null;
-
   function scheduleRescan(replaceAll = false) {
+    if (!isContextAlive()) {
+      teardownStaleContentScript();
+      return;
+    }
     clearTimeout(rescanTimer);
     rescanTimer = setTimeout(() => {
+      if (!isContextAlive()) {
+        teardownStaleContentScript();
+        return;
+      }
       runScan(replaceAll);
     }, 350);
   }
 
   function scheduleModeCheck() {
+    if (!isContextAlive()) {
+      teardownStaleContentScript();
+      return;
+    }
     clearTimeout(modeTimer);
     modeTimer = setTimeout(async () => {
+      if (!isContextAlive()) {
+        teardownStaleContentScript();
+        return;
+      }
       const nextMode = scanner.detectSiteMode();
       if (nextMode !== state.siteMode) {
         state.siteMode = nextMode;
@@ -270,7 +392,11 @@
     window.addEventListener('hashchange', () => scheduleRescan(false));
 
     if (document.head) {
-      const headObserver = new MutationObserver((records) => {
+      headObserver = new MutationObserver((records) => {
+        if (!isContextAlive()) {
+          teardownStaleContentScript();
+          return;
+        }
         let sawStylesheet = false;
         for (const r of records) {
           for (const node of r.addedNodes) {
@@ -278,7 +404,13 @@
             // Both of our own sheets are ignored. The bindings sheet is a
             // <style> we insert into <head> ourselves, so not ignoring it made
             // every injection look like a page stylesheet change and rescan.
-            if (node.id === 'chroma-studio-override' || node.id === 'chroma-studio-bindings') continue;
+            if (
+              node.id === 'chroma-studio-override' ||
+              node.id === 'chroma-studio-bindings' ||
+              node.id === 'chroma-studio-element-rules'
+            ) {
+              continue;
+            }
             if (node.tagName === 'STYLE' || (node.tagName === 'LINK' && node.rel === 'stylesheet')) {
               sawStylesheet = true;
             }
@@ -296,7 +428,11 @@
 
     const attrTarget = document.documentElement;
     if (attrTarget) {
-      const modeObserver = new MutationObserver(() => {
+      modeObserver = new MutationObserver(() => {
+        if (!isContextAlive()) {
+          teardownStaleContentScript();
+          return;
+        }
         if (location.href !== state.url) {
           state.url = location.href;
           scheduleRescan(false);
@@ -312,7 +448,13 @@
       });
     }
     if (document.body) {
-      const bodyModeObserver = new MutationObserver(() => scheduleModeCheck());
+      bodyModeObserver = new MutationObserver(() => {
+        if (!isContextAlive()) {
+          teardownStaleContentScript();
+          return;
+        }
+        scheduleModeCheck();
+      });
       bodyModeObserver.observe(document.body, {
         attributes: true,
         attributeFilter: ['class', 'data-theme', 'data-color-mode', 'data-bs-theme', 'dark'],
@@ -321,6 +463,9 @@
   }
 
   // ---- Runtime Message Listener ----
+  // Registration itself can throw when this script is injected into a world that
+  // is already orphaned (extension reloaded mid-injection).
+  try {
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message !== 'object') return false;
 
@@ -354,6 +499,8 @@
         isLiveDraft = true,
         coverage,
         siteMeta,
+        elementCss,
+        elementRules,
         isDragFrame = false,
       } = message;
 
@@ -375,7 +522,8 @@
       };
       // A drag frame carries values only: `selectors`/`bindings` are undefined,
       // which `injector.js` reads as "structure unchanged" (no sheet rebuild).
-      injector.applyOverrides(siteTokens || {}, selectors, meta, bindings);
+      // `elementCss` is likewise undefined on drag frames = element layer unchanged.
+      injector.applyOverrides(siteTokens || {}, selectors, meta, bindings, elementCss);
       // No synchronous stubborn-token verification here. It is a full
       // `getComputedStyle` sweep; `injector.js` now runs it once per new token
       // set, debounced 400ms, instead of on every drag frame (and twice).
@@ -386,6 +534,16 @@
         bindings: Array.isArray(bindings) ? bindings : (prev && prev.bindings) || [],
         links: links || (prev && prev.links) || {},
         locked: locked || (prev && prev.locked) || [],
+        // Which site variables the user hand-picked, so the studio can rebuild
+        // the exact session after a panel reconnect instead of guessing.
+        siteMeta: siteMeta || (prev && prev.siteMeta) || null,
+        // The semantic element layer travels with the session so a panel
+        // reconnect (or a mode ping) can rebuild the Elements list exactly.
+        elementRules: elementRules || (prev && prev.elementRules) || {},
+        elementCss:
+          typeof elementCss === 'string'
+            ? elementCss
+            : injector.getActiveState().elementCss || (prev && prev.elementCss) || '',
         ...meta,
       };
       if (inspector && !isDragFrame) {
@@ -399,6 +557,30 @@
       // was pure overhead. Commit frames (and the first apply) still do it.
       if (!isDragFrame) updateBadge();
       sendResponse({ ok: true, diagnostics: getDiagnostics() });
+      return false;
+    }
+
+    if (message.type === MSG.APPLY_ELEMENT_RULES) {
+      // Tiny, self-contained update: one string in, one sheet out. It never
+      // touches tokens, selectors or bindings, so a lock/shuffle repaints only
+      // the element layer.
+      injector.applyElementCss(message.elementCss || '');
+      state.liveDraft = {
+        ...(state.liveDraft || {}),
+        elementRules: message.elementRules || {},
+        elementCss: message.elementCss || '',
+      };
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.type === MSG.SAMPLE_ELEMENT_COLORS) {
+      sendResponse({ ok: true, colors: sampleLiveElementGroupColors(message.selector, message.props) });
+      return false;
+    }
+
+    if (message.type === MSG.ELEMENT_MATCH_COUNTS) {
+      sendResponse({ ok: true, counts: countElementMatches(message.selectors) });
       return false;
     }
 
@@ -425,6 +607,7 @@
           state.liveDraft.selectors,
           state.liveDraft,
           state.liveDraft.bindings || [],
+          state.liveDraft.elementCss,
         );
         updateBadge();
         sendResponse({ ok: true, paused: false });
@@ -473,8 +656,15 @@
 
     return false;
   });
+  } catch (_) {
+    teardownStaleContentScript();
+  }
 
   // Initial scan on document_idle
-  startObservers();
-  runScan(true);
+  if (isContextAlive()) {
+    startObservers();
+    runScan(true);
+  } else {
+    teardownStaleContentScript();
+  }
 })();

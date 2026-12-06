@@ -5,115 +5,169 @@
  * different hues share a balanced, cohesive contrast ratio against the page
  * background across Full, Pastel, Rich, and Creative modes.
  *
+ * Bands (R = contrast of reading text against the reading background, F = floor):
+ * - Body text:    [0.90R, 1.10R]
+ * - Inline links: [0.80R, 1.15R] (pastel: [0.85R, 1.12R])
+ * - Visited:      [0.74R, 1.00R]
+ * Every band is clamped to [F, 21].
+ *
  * Public contract:
- * - Exports `solveOklchForContrast`, `harmonizeEngineTextLinkContrast`,
- *   `harmonizeSiteReadingContrast`, `isInlineLinkToken`, `isBodyTextToken`.
+ * - Exports `solveOklchForContrast`, `solveOklchInBand`, `harmonizeEngineTextLinkContrast`,
+ *   `harmonizeSiteReadingContrast`, `isInlineLinkToken`, `isBodyTextToken`,
+ *   `isSurfaceProtectedToken`, `computeReadingContrastBand`,
+ *   `computeBodyContrastBand`, `computeVisitedContrastBand`, `clampOklchToContrastBand`.
  *
  * Invariants:
- * - Locks ALWAYS win: locked token keys are never modified.
- * - Hue is strictly preserved; chroma is preserved unless sRGB gamut limits
- *   physically prevent hitting the target contrast band.
+ * - Locks ALWAYS win: locked and manually overridden token keys are never modified.
+ * - Hue is strictly preserved. A colour already inside its band is returned untouched (no-op).
+ * - Chroma is only reduced where the sRGB gamut forces it at the lightness that
+ *   reaches the band (minimum chroma loss).
+ * - Button text and fills are never harmonized: tokens used as a background
+ *   fill, or bound to button-like selectors, are protected (dual-use safe).
  * - Respects `minFloor <= 0` (Creative "Off/Raw" mode) as a clean no-op.
  */
 
 import { clamp, normaliseHue, parseOklch, getContrastRatio, gamutSafeCss, maxSrgbChroma } from './color-math.js';
 import { parseAnyColor, serializeTokenColor } from '../shared/color-formats.js';
 
+const MAX_RATIO = 21;
+const SAMPLE_COUNT = 64;
+const CHROMA_TIE = 0.005;
+const BAND_EPSILON = 0.005;
+
 /**
- * Given a background CSS color and a foreground OKLCH `{ l, c, h, a }`, solve
- * for the OKLCH lightness `L` that produces `targetRatio` contrast against `bgCss`
- * while keeping `h` exact and `c` as close to original as sRGB gamut allows.
+ * Solve for an OKLCH colour whose contrast against `bgCss` lies inside `band`.
+ * Hue is fixed. Candidate lightnesses are sampled across the full range, then
+ * refined to the crossings of the band edges and the ideal ratio. Among in-band
+ * candidates the one keeping the most chroma wins; ties go to the candidate
+ * nearest `idealRatio`. If the band is unreachable at this hue, the candidate
+ * nearest the band is returned.
  */
-export function solveOklchForContrast(fgOklch, bgCss, targetRatio, { preferSide = null } = {}) {
+export function solveOklchInBand(fgOklch, bgCss, band, { preferSide = null } = {}) {
   const bgOk = parseOklch(bgCss) || parseAnyColor(bgCss);
-  if (!fgOklch || !bgOk || !Number.isFinite(targetRatio) || targetRatio <= 1) {
-    return fgOklch;
-  }
+  if (!fgOklch || !bgOk || !band) return fgOklch;
+  const { minRatio, maxRatio } = band;
+  if (!Number.isFinite(minRatio) || !Number.isFinite(maxRatio)) return fgOklch;
+  const ideal = Number.isFinite(band.idealRatio) ? band.idealRatio : (minRatio + maxRatio) * 0.5;
 
   const h = normaliseHue(fgOklch.h || 0);
   const origC = clamp(fgOklch.c || 0, 0, 0.37);
   const a = fgOklch.a != null ? clamp(fgOklch.a, 0, 1) : 1;
 
-  const goLighter = preferSide === 'lighter' ? true : preferSide === 'darker' ? false : bgOk.l < 0.5;
-  const extremeL = goLighter ? 0.99 : 0.01;
-
-  const searchAtChroma = (c) => {
-    let lo = goLighter ? bgOk.l : extremeL;
-    let hi = goLighter ? extremeL : bgOk.l;
-    let bestL = extremeL;
-    let bestDiff = Infinity;
-    let bestRatio = 1;
-
-    for (let i = 0; i < 14; i++) {
-      const mid = (lo + hi) * 0.5;
-      const css = gamutSafeCss(mid, c, h);
-      const ratio = getContrastRatio(bgCss, css);
-      const diff = Math.abs(ratio - targetRatio);
-      if (diff < bestDiff) {
-        bestDiff = diff;
-        bestL = mid;
-        bestRatio = ratio;
-      }
-      if (ratio < targetRatio) {
-        if (goLighter) lo = mid;
-        else hi = mid;
-      } else {
-        if (goLighter) hi = mid;
-        else lo = mid;
-      }
-    }
-    return { l: bestL, c, ratio: bestRatio, diff: bestDiff };
+  const evalAt = (l) => {
+    const c = Math.min(origC, maxSrgbChroma(l, h));
+    const ratio = getContrastRatio(bgCss, gamutSafeCss(l, c, h));
+    return { l, c, ratio, side: l >= bgOk.l ? 'lighter' : 'darker' };
   };
 
-  let best = searchAtChroma(origC);
+  const candidates = [];
+  for (let i = 0; i <= SAMPLE_COUNT; i++) {
+    candidates.push(evalAt(0.01 + (0.98 * i) / SAMPLE_COUNT));
+  }
 
-  if (best.ratio < targetRatio * 0.94 && origC > 0.03) {
-    let cLo = 0.03;
-    let cHi = origC;
-    for (let step = 0; step < 7; step++) {
-      const cMid = (cLo + cHi) * 0.5;
-      const attempt = searchAtChroma(cMid);
-      if (attempt.ratio >= targetRatio * 0.96) {
-        best = attempt;
-        cLo = cMid;
-      } else {
-        cHi = cMid;
+  // Refine: bisect every adjacent pair whose ratio straddles a band threshold.
+  const thresholds = [minRatio, ideal, maxRatio];
+  const samples = candidates.slice();
+  for (let i = 0; i < samples.length - 1; i++) {
+    const p = samples[i];
+    const q = samples[i + 1];
+    for (const t of thresholds) {
+      if ((p.ratio < t) === (q.ratio < t)) continue;
+      let lo = p;
+      let hi = q;
+      for (let step = 0; step < 14; step++) {
+        const mid = evalAt((lo.l + hi.l) * 0.5);
+        if ((mid.ratio < t) === (lo.ratio < t)) lo = mid;
+        else hi = mid;
       }
+      candidates.push(lo, hi);
     }
   }
 
-  return { l: clamp(best.l, 0, 1), c: clamp(best.c, 0, 0.37), h, a };
-}
-
-export function clampOklchToContrastBand(fgOklch, bgCss, { minRatio, maxRatio, idealRatio }) {
-  if (!fgOklch || !bgCss) return fgOklch;
-  const currentCss = gamutSafeCss(fgOklch.l, fgOklch.c, fgOklch.h);
-  const currentRatio = getContrastRatio(bgCss, currentCss);
-
-  if (currentRatio >= minRatio && currentRatio <= maxRatio) {
-    return fgOklch;
+  const inBand = candidates.filter((k) => k.ratio >= minRatio - BAND_EPSILON && k.ratio <= maxRatio + BAND_EPSILON);
+  let pool = inBand;
+  if (preferSide && inBand.some((k) => k.side === preferSide)) {
+    pool = inBand.filter((k) => k.side === preferSide);
   }
 
-  const target =
-    currentRatio < minRatio
-      ? Math.max(minRatio, Math.min(idealRatio, maxRatio))
-      : Math.min(maxRatio, Math.max(idealRatio, minRatio));
+  let chosen;
+  if (pool.length) {
+    const bestC = Math.max(...pool.map((k) => k.c));
+    const nearMax = pool.filter((k) => k.c >= bestC - CHROMA_TIE);
+    chosen = nearMax.reduce((p, k) => (Math.abs(k.ratio - ideal) < Math.abs(p.ratio - ideal) ? k : p));
+  } else {
+    const distance = (k) => (k.ratio < minRatio ? minRatio - k.ratio : k.ratio - maxRatio);
+    chosen = candidates.reduce((p, k) => {
+      const dk = distance(k);
+      const dp = distance(p);
+      if (dk < dp - 1e-9) return k;
+      if (Math.abs(dk - dp) <= 1e-9 && k.c > p.c) return k;
+      return p;
+    });
+  }
 
-  return solveOklchForContrast(fgOklch, bgCss, target);
+  // Return exactly the 3-decimal, gamut-safe value that was measured, so the
+  // serialized token has the same contrast as the solver's sample.
+  const safe = parseOklch(gamutSafeCss(chosen.l, chosen.c, h));
+  return {
+    l: safe ? safe.l : clamp(chosen.l, 0, 1),
+    c: safe ? safe.c : clamp(chosen.c, 0, 0.37),
+    h,
+    a,
+  };
+}
+
+/**
+ * Solve for a single target contrast ratio (a narrow band around `targetRatio`).
+ */
+export function solveOklchForContrast(fgOklch, bgCss, targetRatio, { preferSide = null } = {}) {
+  if (!Number.isFinite(targetRatio) || targetRatio <= 1) return fgOklch;
+  return solveOklchInBand(
+    fgOklch,
+    bgCss,
+    { minRatio: targetRatio * 0.995, maxRatio: targetRatio * 1.005, idealRatio: targetRatio },
+    { preferSide },
+  );
+}
+
+export function clampOklchToContrastBand(fgOklch, bgCss, band) {
+  if (!fgOklch || !bgCss || !band) return fgOklch;
+  const currentCss = gamutSafeCss(fgOklch.l, fgOklch.c, fgOklch.h);
+  const currentRatio = getContrastRatio(bgCss, currentCss);
+  if (currentRatio >= band.minRatio && currentRatio <= band.maxRatio) {
+    return fgOklch;
+  }
+  return solveOklchInBand(fgOklch, bgCss, band);
+}
+
+function buildBand(referenceRatio, floor, lowFactor, highFactor, idealFactor) {
+  const minRatio = clamp(Math.max(floor, referenceRatio * lowFactor), 1, MAX_RATIO);
+  const maxRatio = clamp(Math.max(minRatio + 0.3, referenceRatio * highFactor), 1, MAX_RATIO);
+  const idealRatio = clamp(referenceRatio * idealFactor, minRatio, maxRatio);
+  return { minRatio, maxRatio, idealRatio };
+}
+
+function normaliseFloor(minFloor) {
+  return Math.max(1, Number(minFloor) || 4.5);
 }
 
 export function computeReadingContrastBand(textRatio, minFloor = 4.5, mode = 'full') {
-  const floor = Math.max(1, Number(minFloor) || 4.5);
   const isPastel = mode === 'pastel';
-  const lowFactor = isPastel ? 0.84 : 0.78;
-  const highFactor = isPastel ? 1.12 : 1.18;
-  const idealFactor = isPastel ? 0.94 : 0.92;
+  return buildBand(
+    textRatio,
+    normaliseFloor(minFloor),
+    isPastel ? 0.85 : 0.80,
+    isPastel ? 1.12 : 1.15,
+    isPastel ? 0.94 : 0.92,
+  );
+}
 
-  const minRatio = Math.min(18, Math.max(floor, textRatio * lowFactor));
-  const maxRatio = Math.min(21, Math.max(minRatio + 0.6, textRatio * highFactor));
-  const idealRatio = clamp(textRatio * idealFactor, minRatio, maxRatio);
+export function computeBodyContrastBand(textRatio, minFloor = 4.5) {
+  return buildBand(textRatio, normaliseFloor(minFloor), 0.90, 1.10, 1.0);
+}
 
-  return { minRatio, maxRatio, idealRatio };
+export function computeVisitedContrastBand(textRatio, minFloor = 4.5) {
+  return buildBand(textRatio, normaliseFloor(minFloor), 0.74, 1.00, 0.87);
 }
 
 export function harmonizeEngineTextLinkContrast(theme, {
@@ -151,6 +205,8 @@ const LINK_SELECTOR_RE = /(^|[\s,>+~])a(\b|:|\[|$)/i;
 const BODY_TEXT_KEY_RE =
   /(^|[-_])(text-primary|body-text|color-base|color-emphasized|fg-default|ntb-base-text|paragraph|prose|content-text)([-_]|$)/i;
 const BODY_TEXT_SELECTOR_RE = /(^|[\s,>+~])(p|li|ol|ul|body|article|main)(\b|\.|:|\[|$)/i;
+const BUTTON_SELECTOR_RE = /(button|\bbtn\b|\bcta\b|role=["']?button)/i;
+const FILL_PROPERTY_RE = /^background(-color)?$/i;
 
 export function isInlineLinkToken(tok) {
   if (!tok || !tok.key) return false;
@@ -187,6 +243,23 @@ export function isBodyTextToken(tok) {
   return false;
 }
 
+/**
+ * True when harmonizing this token could break button text or a fill:
+ * the token is used as a background (dual-use with text colour), or its colour
+ * is bound to a button-like selector.
+ */
+export function isSurfaceProtectedToken(tok) {
+  if (!tok) return true;
+  const usedOn = Array.isArray(tok.usedOn) ? tok.usedOn : [];
+  if (usedOn.some((p) => FILL_PROPERTY_RE.test(String(p)))) return true;
+  const bindings = Array.isArray(tok.bindings) ? tok.bindings : [];
+  return bindings.some((b) => {
+    if (!b) return false;
+    if (FILL_PROPERTY_RE.test(String(b.property || ''))) return true;
+    return b.property === 'color' && BUTTON_SELECTOR_RE.test(String(b.selector || ''));
+  });
+}
+
 export function harmonizeSiteReadingContrast(siteTokens, classifiedTokens, engineTokens, {
   lockedKeys = new Set(),
   manualOverrides = {},
@@ -214,16 +287,8 @@ export function harmonizeSiteReadingContrast(siteTokens, classifiedTokens, engin
   if (!Number.isFinite(refTextRatio) || refTextRatio < 2) return siteTokens;
 
   const linkBand = computeReadingContrastBand(refTextRatio, minFloor, mode);
-  const visitedBand = {
-    minRatio: Math.max(minFloor, linkBand.minRatio * 0.88),
-    maxRatio: Math.max(minFloor + 0.5, linkBand.maxRatio * 0.96),
-    idealRatio: Math.max(minFloor, linkBand.idealRatio * 0.90),
-  };
-  const bodyBand = {
-    minRatio: Math.min(18, Math.max(minFloor, refTextRatio * 0.90)),
-    maxRatio: Math.min(21, Math.max(minFloor + 0.5, refTextRatio * 1.10)),
-    idealRatio: clamp(refTextRatio, minFloor, 18),
-  };
+  const visitedBand = computeVisitedContrastBand(refTextRatio, minFloor);
+  const bodyBand = computeBodyContrastBand(refTextRatio, minFloor);
 
   const locked = lockedKeys instanceof Set ? lockedKeys : new Set(Array.isArray(lockedKeys) ? lockedKeys : []);
   const out = { ...siteTokens };
@@ -236,6 +301,7 @@ export function harmonizeSiteReadingContrast(siteTokens, classifiedTokens, engin
     const isLink = isInlineLinkToken(tok);
     const isBody = !isLink && isBodyTextToken(tok);
     if (!isLink && !isBody) continue;
+    if (isSurfaceProtectedToken(tok)) continue;
 
     const parsed = parseAnyColor(out[key]);
     if (!parsed || (parsed.a != null && parsed.a < 0.35)) continue;
@@ -245,9 +311,6 @@ export function harmonizeSiteReadingContrast(siteTokens, classifiedTokens, engin
     const adjusted = clampOklchToContrastBand(parsed, bgCanonical, band);
 
     if (adjusted !== parsed) {
-      // Keep the emitted chroma inside the sRGB gamut so the stored CSS is
-      // valid and its real contrast matches the computed band.
-      adjusted.c = Math.min(adjusted.c, maxSrgbChroma(adjusted.l, adjusted.h));
       out[key] = serializeTokenColor(adjusted, tok.formatKind || 'color');
     }
   }

@@ -186,7 +186,7 @@ export function projectThemeToSite(engineTokens, scannedTokens, siteMode = 'dark
   }
 
   const rawProjectedOklch = {};
-  const siteTokens = {};
+  let siteTokens = {};
   const uncoveredKeys = [];
 
   for (const tok of classified) {

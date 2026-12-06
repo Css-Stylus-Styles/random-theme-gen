@@ -16,6 +16,11 @@
 - **Single source of truth (`src/ui/shared-studio.js:liveTokenEdit`, `projectionMeta`, `captureFullSnapshot`):** Picks live ONLY in `state.manualEdits`. The projector reads them via `projectionMeta()`, Undo/Redo snapshot them as `manualOverrides`, and Save writes them to the draft. → Never write picks to `state.siteMeta.manualOverrides`; that key is legacy, cleared on save/restore, and read only for one-time migration (`~3297`).
 - **Shuffle clears picks (`src/ui/shared-studio.js:applyMany`):** `resetFineTune` sets `manualEdits = {}` before projection, so Undo restores the previous picks in the same snapshot. → Keep the wipe before `projectAndStreamToTab`.
 
+### Reading Contrast Parity (`src/engine/contrast-harmony.js`)
+- **Const reassignment (`src/bridge/theme-projector.js:siteTokens`):** Parity step 6.5 reassigns `siteTokens`, so it must be `let`; a `const` throws `Assignment to constant variable` at runtime. → Re-check reassigned bindings after any projection edit.
+- **Serialization drift:** `serializeTokenColor` rounds to 3 decimals, so a chroma measured at 0.16279 emits 0.163 and can leave the band. → Solver returns the `gamutSafeCss` 3-decimal value it measured; never clamp chroma after solving.
+- **Button and fill safety:** Link harmonization must skip tokens bound to fills or `button`/`.btn` selectors (`isSurfaceProtectedToken`). → Keep that check before any band clamp.
+
 ### Content Scripts & Performance
 - **Hot-path 60fps drag rule (`src/content/injector.js`, `src/ui/shared-studio.js:sendFineTuneFrame`):** Drag frames send ONLY `{ siteTokens, isDragFrame: true }`. → Never call `adoptShadowRoots(document.documentElement)`, `verifyAndForceStubbornTokens()`, `classifyAllSiteTokens()` or full token-list `innerHTML` rebuilds inside a drag frame.
 - **Extension reload crash (`src/content/injector.js`, `src/content/content-main.js`):** `chrome.storage.local.get()` throws synchronously after an extension reload on open tabs. → Guard with `chrome?.runtime?.id` + `try/catch`; disconnect observers/timers on invalidation.

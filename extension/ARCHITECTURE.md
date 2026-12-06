@@ -30,3 +30,4 @@ Webpage Tab:
 4. **Scope Precedence:** `path` > `subdomain` > `domain` > `global`.
 5. **Single Write Seam:** All studio theme writes flow through `applyToken` / `applyMany` in `shared-studio.js`, guaranteeing link resolution, border cohesion, lock protection, WCAG contrast enforcement, and 50-step deduped undo/redo.
 6. **Zero-Build MV3:** Extension UI pages and the service worker use native ES modules; content scripts are classic ordered IIFEs sharing the `MSG` string protocol defined in `src/shared/protocol.js`.
+- See AGENT_MEMORY.md for verified invariants, past bug traps, and the end-of-turn update rule.

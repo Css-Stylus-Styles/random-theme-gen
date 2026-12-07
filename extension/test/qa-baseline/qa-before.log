@@ -1,0 +1,7 @@
+QA Wikipedia ... ok | a=3 sheets b=FAIL 301/844 c=WARN 2 (45k px2) d=PASS e=PASS img0/svg0 f=PASS
+QA LessWrong ... ok | a=3 sheets b=FAIL 70/414 c=WARN 3 (10k px2) d=PASS e=PASS img0/svg0 f=PASS
+QA Hacker News ... ok | a=3 sheets b=PASS 0/291 c=WARN 1 (3k px2) d=PASS e=PASS img0/svg0 f=PASS
+QA DeepMind ... ok | a=3 sheets b=PASS 0/195 c=WARN 41 (8470k px2) d=PASS e=PASS img0/svg0 f=PASS
+QA SPA (chat) ... ok | a=3 sheets b=PASS 0/21 c=PASS 0 (0k px2) d=PASS e=PASS img0/svg0 f=PASS
+
+report: extension/test/qa-baseline/QA-BEFORE.md

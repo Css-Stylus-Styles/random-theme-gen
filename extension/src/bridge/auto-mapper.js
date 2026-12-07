@@ -48,6 +48,9 @@ const SEGMENT_RULES = [
 // Action words that are common in both Actions and Text/Surface names. They only
 // count toward Actions when nothing more specific is present.
 const SOFT_ACTION = /^(primary|secondary)$/;
+// Control family words (Actions segment rule) and content words (Text segment rule).
+const CONTROL_SEGMENT = SEGMENT_RULES[4][1];
+const TEXT_SEGMENT = SEGMENT_RULES[2][1];
 
 const RE_STATUS_SUCCESS = /(success|valid|positive|ok\b|passed|online|green)/i;
 const RE_STATUS_WARNING = /(warn|warning|caution|pending|amber|yellow|orange)/i;
@@ -64,10 +67,33 @@ function segmentsOf(name) {
     .filter(Boolean);
 }
 
+// A "subtle"/"neutral" segment is a tone word: it colours a surface, an ink or a
+// control depending entirely on what the variable PAINTS, so it is never a vote
+// for the Text family (`--background-color-neutral-subtle`).
+const AMBIGUOUS_TONE_SEGMENTS = new Set(['subtle', 'neutral', 'soft', 'quiet']);
+
+/** True when the name itself points at a control (`--primary`, `--btn-text`). */
+function controlFamily(name) {
+  return segmentsOf(name).some((seg) => CONTROL_SEGMENT.test(seg) || SOFT_ACTION.test(seg));
+}
+
+/**
+ * Tone encoded by a name. Design systems reuse one word for both a family and
+ * its faded step (`--muted`, `--muted-foreground`, `subtle`), so a tone is a hint
+ * about WHICH member of a family is meant, never about the family itself.
+ */
+function weakTone(name) {
+  const low = String(name).toLowerCase();
+  if (/subtle|soft|quiet/.test(low)) return 'subtle';
+  if (/muted|faint|dim|disabled|tertiary/.test(low)) return 'muted';
+  return null;
+}
+
 function nameScores(name) {
   const scores = { Surfaces: 0, Text: 0, Actions: 0, Borders: 0, Accent: 0, Status: 0 };
   const segs = segmentsOf(name);
   for (const seg of segs) {
+    if (AMBIGUOUS_TONE_SEGMENTS.has(seg)) continue;
     for (const [category, re] of SEGMENT_RULES) {
       // Status words are explicit semantics (`--status-ok-text` is a status, not text).
       if (re.test(seg)) scores[category] += category === 'Status' ? 8 : 3;
@@ -76,31 +102,84 @@ function nameScores(name) {
   }
   // Control content (`--btn-primary-text`, `--chip-fg`) belongs to the control, so
   // the text word inside an action name is an Actions signal, not a Text signal.
-  const hasStrongAction = segs.some((seg) => SEGMENT_RULES[4][1].test(seg));
-  if (hasStrongAction && segs.some((seg) => SEGMENT_RULES[2][1].test(seg))) scores.Actions += 5;
+  // Tone words are excluded: `--background-color-neutral-subtle` is not a control.
+  const hasStrongAction = segs.some((seg) => CONTROL_SEGMENT.test(seg) && !AMBIGUOUS_TONE_SEGMENTS.has(seg));
+  if (hasStrongAction && segs.some((seg) => TEXT_SEGMENT.test(seg))) scores.Actions += 5;
   return scores;
 }
 
-// CSS usage is ground truth for what a variable paints. A var used for exactly one
-// kind of property is strong evidence (weight 4); mixed usage is ambiguous and adds
-// nothing, so the name decides.
-function usageScores(usedOn = []) {
-  const scores = { Surfaces: 0, Text: 0, Borders: 0, Actions: 0, Accent: 0, Status: 0 };
-  const kinds = new Set();
-  for (const raw of usedOn) {
-    const p = String(raw || '').toLowerCase();
-    if (p.startsWith('border') || p.startsWith('outline') || p === 'column-rule-color' || p === 'stroke') {
-      kinds.add('Borders');
-    } else if (p === 'accent-color') {
-      kinds.add('Accent');
-    } else if (p === 'color' || p === 'caret-color' || p === 'text-decoration-color' || p === 'text-shadow' || p === 'fill') {
-      kinds.add('Text');
-    } else if (p.startsWith('background') || p === 'scrollbar-color') {
-      kinds.add('Surfaces');
-    }
+/**
+ * Category of one painted CSS property. Fills are reported apart from ink because
+ * the same variable can legitimately paint both.
+ */
+function propertyKind(raw) {
+  const p = String(raw || '').toLowerCase();
+  if (!p) return null;
+  if (p.startsWith('background') || p === 'fill' || p === '-webkit-text-fill-color') return 'SurfaceFill';
+  if (p.startsWith('border') || p.startsWith('outline') || p === 'column-rule-color' || p === 'stroke') {
+    return 'Borders';
   }
-  if (kinds.size === 1) scores[[...kinds][0]] += 4;
+  if (p === 'accent-color') return 'Accent';
+  if (p === 'color' || p === 'caret-color' || p === 'text-decoration-color' || p === 'text-shadow') return 'Text';
+  return null;
+}
+
+/** Painted-property kinds of a token. */
+function usageKinds(usedOn = []) {
+  const kinds = new Set();
+  for (const raw of usedOn || []) {
+    const kind = propertyKind(raw);
+    if (kind) kinds.add(kind);
+  }
+  return kinds;
+}
+
+// CSS usage is the ground truth for what a variable paints, so it outweighs any
+// single name word; the name only refines the family (a fill over a control name
+// is a control surface, a fill over a surface name is a surface). Mixed usage
+// adds nothing and lets the name decide.
+function usageScores(usedOn = [], name = '') {
+  const scores = { Surfaces: 0, Text: 0, Borders: 0, Actions: 0, Accent: 0, Status: 0 };
+  const kinds = usageKinds(usedOn);
+  if (kinds.size > 1) return scores;
+  if (kinds.has('SurfaceFill')) {
+    scores.Surfaces += 2;
+    if (controlFamily(name)) scores.Actions += 2;
+    return scores;
+  }
+  const only = [...kinds][0];
+  if (only) scores[only] += 4;
   return scores;
+}
+
+/**
+ * Usage-anchored category. Resolves a name-score tie by what the variable
+ * actually paints:
+ * - fill only -> Surfaces (a fill over a control name -> Actions);
+ * - ink only -> Text;
+ * - border/accent only -> that family;
+ * - both fill and ink (dual-use `--muted`/`--primary`) -> the control name wins,
+ *   else the tone word decides (`muted` is a faded ink, `subtle` a faded fill).
+ * Returns null when the usage carries no such evidence.
+ */
+function anchoredCategory(name, kinds, ok) {
+  if (!kinds || !kinds.size) return null;
+  const hasFill = kinds.has('SurfaceFill');
+  const hasInk = kinds.has('Text');
+  if (hasFill && hasInk) {
+    if (controlFamily(name)) return 'Actions';
+    const tone = weakTone(name);
+    if (tone === 'muted') return 'Text';
+    if (tone === 'subtle') return 'Surfaces';
+    return null;
+  }
+  if (hasFill) return controlFamily(name) ? 'Actions' : 'Surfaces';
+  if (hasInk) return 'Text';
+  if (kinds.size === 1) {
+    const only = [...kinds][0];
+    if (only !== 'SurfaceFill') return only;
+  }
+  return null;
 }
 
 function defaultRoleForCategory(category, ok, siteMode, name) {
@@ -181,11 +260,21 @@ export function classifySiteToken(token, siteMode = 'dark', siteMeta = null) {
     autoCategory = virtualCategory;
   } else {
     const scores = nameScores(key);
-    const use = usageScores(token.usedOn);
+    const use = usageScores(token.usedOn, key);
     for (const cat of Object.keys(scores)) scores[cat] += use[cat] || 0;
     const best = Math.max(...Object.values(scores));
     if (best > 0) {
-      autoCategory = CATEGORY_PRIORITY.find((cat) => scores[cat] === best) || 'Uncategorized';
+      // Anchored decision: understand what the variable PAINTS first, then read
+      // the name inside that family. Before, a pure category vote let a static
+      // order (Text before Surfaces before Actions) decide ties, so a fill named
+      // `--background-color-neutral-subtle` became `--text-tertiary` and painted
+      // captions almost invisible, while `--primary` (a fill) became primary ink.
+      const anchored = anchoredCategory(key, usageKinds(token.usedOn), ok);
+      const tied = CATEGORY_PRIORITY.filter((cat) => scores[cat] === best);
+      autoCategory =
+        anchored && tied.includes(anchored)
+          ? anchored
+          : CATEGORY_PRIORITY.find((cat) => scores[cat] === best) || 'Uncategorized';
     } else if (ok.c >= 0.08) {
       autoCategory = 'Accent';
     } else if (ok.a < 0.85) {

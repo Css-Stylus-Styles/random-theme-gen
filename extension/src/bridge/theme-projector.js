@@ -27,8 +27,18 @@
  */
 
 import { parseAnyColor, serializeTokenColor, clamp } from '../shared/color-formats.js';
-import { harmonizeSiteReadingContrast } from '../engine/contrast-harmony.js';
-import { maxSrgbChroma } from '../engine/color-math.js';
+import {
+  harmonizeSiteReadingContrast,
+  compositeOver,
+  compositedContrast,
+  solveTranslucentInBand,
+  computeBodyContrastBand,
+  computeReadingContrastBand,
+  isSurfaceProtectedToken,
+  isInlineLinkToken,
+  isBodyTextToken,
+} from '../engine/contrast-harmony.js';
+import { maxSrgbChroma, getContrastRatio } from '../engine/color-math.js';
 import { applyFineTuneLayers } from '../engine/fine-tune.js';
 import { classifyAllSiteTokens } from './auto-mapper.js';
 
@@ -328,6 +338,18 @@ export function projectThemeToSite(engineTokens, scannedTokens, siteMode = 'dark
       minFloor: contrastFloor,
       mode: shuffleMode === 'pastel' ? 'pastel' : 'full',
     });
+    // 7. Translucency pass. Alpha is restored at projection time (step 5), so the
+    // parity pass above measured every token as OPAQUE. A half-transparent ink only
+    // paints about half its contrast once composited (LessWrong timestamps read
+    // 3.41:1 while their token measured 5:1), so the effective surface is now
+    // composited under every translucent body/link token and the COMPOSITED
+    // colour is re-solved into the band (or its alpha lifted deterministically).
+    siteTokens = harmonizeTranslucentReadingContrast(siteTokens, classified, engineTokens, {
+      lockedKeys: lockedSet,
+      manualOverrides: manual,
+      minFloor: contrastFloor,
+      mode: shuffleMode === 'pastel' ? 'pastel' : 'full',
+    });
   }
 
   // 7. Selective Fine-Tune adjustment layers are the FINAL pass: a layer sees
@@ -480,4 +502,67 @@ export function evaluateThemeCoverage(theme, scannedTokens) {
   const savedSite = theme.siteTokens || {};
   const missing = scannedTokens.filter((t) => !(t.key in savedSite)).map((t) => t.key);
   return { perfect: missing.length === 0, missingTokens: missing };
+}
+/**
+ * Effective page surface: the base background the parity pass benchmarks
+ * against, with its own alpha composited over white (light) or the page class
+ * (dark) so a translucent page background still produces a real backdrop.
+ */
+function effectiveSurface(siteTokens, engineTokens, classified) {
+  const base =
+    siteTokens['--ntb-base-bg'] ||
+    engineTokens?.['--surface-1'] ||
+    engineTokens?.['--app-bg'] ||
+    'white';
+  const host = parseAnyColor(base);
+  const l = host ? host.l : 0.5;
+  const backdrop = l >= 0.5 ? 'white' : 'black';
+  const composited = compositeOver(base, backdrop) || parseAnyColor(backdrop);
+  return serializeTokenColor(composited, 'color');
+}
+
+/**
+ * Re-solve every translucent ink token so the COMPOSITED result is in band.
+ * Locked tokens, manual edits and surface fills are never touched.
+ */
+export function harmonizeTranslucentReadingContrast(siteTokens, classifiedTokens, engineTokens, {
+  lockedKeys = new Set(),
+  manualOverrides = null,
+  minFloor = 4.5,
+  mode = 'full',
+} = {}) {
+  if (!siteTokens || !classifiedTokens?.length || minFloor <= 0) return siteTokens;
+  const locked = lockedKeys instanceof Set ? lockedKeys : new Set(Array.isArray(lockedKeys) ? lockedKeys : []);
+  const surface = effectiveSurface(siteTokens, engineTokens, classifiedTokens);
+  const surfaceOk = parseAnyColor(surface);
+  if (!surfaceOk) return siteTokens;
+
+  // Band reference: the page's own reading ratio, exactly as the parity pass
+  // computes it, so a compliant token keeps the same target it was solved for.
+  const refTextCss = siteTokens['--ntb-base-text'] || engineTokens?.['--text-primary'] || 'black';
+  const refText = parseAnyColor(refTextCss);
+  const refRatio = refText ? compositedContrast(serializeTokenColor(refText, 'color'), surface) : null;
+  if (!Number.isFinite(refRatio) || refRatio < 2) return siteTokens;
+  const linkBand = computeReadingContrastBand(refRatio, minFloor, mode);
+  const bodyBand = computeBodyContrastBand(refRatio, minFloor, mode);
+
+  const out = { ...siteTokens };
+  for (const tok of classifiedTokens) {
+    const key = tok && tok.key;
+    if (!key || !(key in out)) continue;
+    if (locked.has(key) || (manualOverrides && key in manualOverrides)) continue;
+    if (isSurfaceProtectedToken(tok)) continue;
+    const parsed = parseAnyColor(out[key]);
+    if (!parsed || (parsed.a ?? 1) >= 0.999) continue;
+    const isLink = isInlineLinkToken(tok);
+    const isBody = !isLink && isBodyTextToken(tok);
+    if (!isLink && !isBody) continue;
+    const band = isLink ? linkBand : bodyBand;
+    const solved = solveTranslucentInBand(out[key], surface, band);
+    const solvedOk = parseAnyColor(solved);
+    if (!solvedOk) continue;
+    const next = serializeTokenColor(solvedOk, tok.formatKind || 'color', tok.rawValue);
+    if (next !== out[key]) out[key] = next;
+  }
+  return out;
 }

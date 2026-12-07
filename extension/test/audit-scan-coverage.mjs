@@ -81,6 +81,19 @@ async function auditDriver() {
     }
     return null;
   };
+  // Colour is inherited when the element and its ancestors up to a bound one share the same
+  // computed value and no element in between redeclares it. Inherited text is themed by the
+  // bound ancestor's binding, so it is covered by that binding rather than uncovered.
+  const inheritedBinding = (el, prop) => {
+    let cur = el, val = getComputedStyle(el)[prop];
+    for (let depth = 0; depth < 8 && cur.parentElement; depth++) {
+      const p = cur.parentElement;
+      if (getComputedStyle(p)[prop] !== val) return null;
+      if (bindingHit(p, prop)) return p;
+      cur = p;
+    }
+    return null;
+  };
   const landmarkOf = (el) => {
     const n = el.closest('header,nav,main,aside,footer,dialog,[role=dialog],[role=menu],[role=listbox],[role=navigation],[role=banner],[role=contentinfo],[role=complementary],[role=main],[role=toolbar],[role=tablist],[role=search],[role=form]');
     if (!n) return 'none';
@@ -118,7 +131,7 @@ async function auditDriver() {
       const fg = parseRgb(cs.color);
       if (fg && fg.a > 0.02) {
         const k = key(fg);
-        const state = bindingHit(el, 'color') ? 'binding' : realColors.has(k) ? 'real' : 'uncovered';
+        const state = bindingHit(el, 'color') || inheritedBinding(el, 'color') ? 'binding' : realColors.has(k) ? 'real' : 'uncovered';
         add('text', el, lm, k, +fg.a.toFixed(2), state, area);
       }
     }

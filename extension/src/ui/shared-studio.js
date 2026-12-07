@@ -169,6 +169,8 @@ export function initStudio(config = {}) {
     // Site-token rows whose secondary controls drawer is open. Kept on state so
     // a re-render (lock, format cycle, rename) preserves what the user opened.
     expandedSiteTokens: new Set(),
+    // false: painted colours only (census primacy). true: every scanned token.
+    showAllSiteTokens: false,
 
     // Selective Fine-Tune adjustment layers (non-destructive, applied last by
     // the projector). Empty means "site colours are exactly the projection".
@@ -2068,6 +2070,7 @@ export function initStudio(config = {}) {
       readoutFormat: state.readoutFormat,
       collapsedGroups: state.collapsedSiteGroups,
       expandedTokens: state.expandedSiteTokens,
+      showAll: state.showAllSiteTokens,
     });
   }
 
@@ -4354,6 +4357,14 @@ export function initStudio(config = {}) {
       if (!chip) return;
       state.siteCategoryFilter = chip.dataset.siteCat;
       renderSiteTokens();
+    });
+    $('cs-site-token-list')?.addEventListener('click', (e) => {
+      const primacyBtn = e.target.closest?.('[data-site-show-all]');
+      if (primacyBtn) {
+        state.showAllSiteTokens = primacyBtn.dataset.siteShowAll === '1';
+        renderSiteTokens();
+        return;
+      }
     });
     $('cs-site-token-list')?.addEventListener('click', async (e) => {
       // Expand/collapse a compact token row's controls drawer.

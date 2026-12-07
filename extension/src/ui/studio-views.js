@@ -168,9 +168,24 @@ export function renderSiteTokensMarkup(classifiedTokens, siteTokens, siteMeta, o
     collapsedGroups = new Set(),
     // Keys whose compact row has its secondary controls drawer open.
     expandedTokens = new Set(),
+    // false (default): show only colours that paint or carry text, one row per
+    // shared colour. true: every scanned token.
+    showAll = false,
   } = options;
 
   const q = searchQuery.trim().toLowerCase();
+  // Primacy filter. Tokens the census found unpainted are hidden, and alias
+  // followers (`sameColorAs`) collapse into their leader. Searching lifts it.
+  const primacy = !showAll && !q;
+  const isPrimary = (t) =>
+    !primacy || ((t.paintArea === undefined || t.paintArea > 0 || t.inkHits > 0) && !t.sameColorAs);
+  const totalTokens = (classifiedTokens || []).length;
+  const hiddenByPrimacy = totalTokens - (classifiedTokens || []).filter(isPrimary).length;
+  const primacyNote = showAll
+    ? `<p class="cs-primacy-note" style="font-size:12px;margin:4px 0 8px">All ${totalTokens} scanned colours shown. <button type="button" class="ntb-chip" data-site-show-all="0">Painted only</button></p>`
+    : primacy && hiddenByPrimacy > 0
+      ? `<p class="cs-primacy-note" style="font-size:12px;margin:4px 0 8px">Painted colours only, one row per shared colour: ${totalTokens - hiddenByPrimacy} of ${totalTokens} shown. <button type="button" class="ntb-chip" data-site-show-all="1">Show all ${totalTokens}</button></p>`
+      : '';
   const customCats = (siteMeta && siteMeta.customCategories) || [];
   const allCats = [...ALL_DEFAULT_CATEGORIES, ...customCats.filter((c) => !ALL_DEFAULT_CATEGORIES.includes(c))];
   const lockedSet = new Set((siteMeta && siteMeta.locked) || []);
@@ -179,6 +194,7 @@ export function renderSiteTokensMarkup(classifiedTokens, siteTokens, siteMeta, o
   const manual = (siteMeta && siteMeta.manualOverrides) || {};
 
   const filtered = (classifiedTokens || []).filter((t) => {
+    if (!isPrimary(t)) return false;
     if (categoryFilter !== 'ALL' && t.category !== categoryFilter) return false;
     if (!q) return true;
     return (
@@ -197,7 +213,7 @@ export function renderSiteTokensMarkup(classifiedTokens, siteTokens, siteMeta, o
   }
 
   if (!filtered.length) {
-    return `<div class="cs-empty-notice"><p>No tokens match your current filter or search.</p></div>`;
+    return `${primacyNote}<div class="cs-empty-notice"><p>No tokens match your current filter or search.</p></div>`;
   }
 
   const roleOptions = (selectedPin) =>
@@ -345,7 +361,7 @@ export function renderSiteTokensMarkup(classifiedTokens, siteTokens, siteMeta, o
     </section>`);
   }
 
-  return sections.join('');
+  return primacyNote + sections.join('');
 }
 
 export function renderCanonicalTokensMarkup(state) {

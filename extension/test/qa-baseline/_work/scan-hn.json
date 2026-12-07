@@ -1,0 +1,6 @@
+tab: 571894584
+
+ReferenceError: document is not defined
+    at scanPageTokens (execute.js:790:31)
+    at <anonymous> (execute.js:1090:14)
+    at <anonymous> (execute.js:1091:1)

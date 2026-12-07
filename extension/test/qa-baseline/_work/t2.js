@@ -1,0 +1,1 @@
+return await page.evaluate("(async () => {\nconst a = 1;\nreturn a;\n})()")

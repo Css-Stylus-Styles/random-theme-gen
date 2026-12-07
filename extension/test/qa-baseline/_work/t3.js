@@ -1,0 +1,1 @@
+return await page.evaluate("(() => { // hi\n return 2; })()")

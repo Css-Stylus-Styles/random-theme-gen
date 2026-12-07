@@ -1,0 +1,1 @@
+return await page.evaluate("(async () => { const a = 1; return a; })()")

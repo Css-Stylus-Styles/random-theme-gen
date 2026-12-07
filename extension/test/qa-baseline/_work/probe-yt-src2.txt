@@ -1,0 +1,15 @@
+'''',
+  });
+  const seriousProbe = () => {
+    const o = {};
+    for (const sel of [".ytSpecTouchFeedbackShapeFill", "yt-lockup-view-model", "#background", "ytd-app", "ytd-masthead", "body"]) {
+      o[sel] = Array.prototype.slice.call(document.querySelectorAll(sel), 0, 3).map((el) => { const cs = getComputedStyle(el); return [el.tagName, cs.backgroundColor, cs.color, Math.round(el.getBoundingClientRect().width)]; });
+    }
+    const vp = document.querySelector("yt-lockup-view-model");
+    const fv = {};
+    if (vp) { const cs = getComputedStyle(vp); for (let i = 0; i < cs.length; i++) { const p = cs[i]; if (!p.startsWith("--")) continue; const v = cs.getPropertyValue(p).trim(); if (/rgb|oklch|#/.test(v) && /(color|bg)/i.test(p)) fv[p] = v; if (Object.keys(fv).length > 20) break; } }
+    const tokSample = scanTokens.filter((t) => /lockup|guide|app-bg|background/i.test(t.key)).slice(0, 12).map((t) => [t.key, t.rawValue, (t.bindings || []).length]);
+    return { o, fv, tokSample };
+  };
+  return JSON.stringify({ mode: scan.siteMode, n: scanTokens.length, probe: seriousProbe() }, null, 1);
+})())

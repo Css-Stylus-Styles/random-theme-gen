@@ -58,6 +58,10 @@
   // most pixels. The remainder is spent first-come, first-served as before.
   const AREA_RESERVE_RATIO = 0.5;
   const MAX_AREA_PROBES = 400;
+  // Painted-colour census: one bounded walk of the rendered DOM ranks every token
+  // by what the viewport actually paints, so primacy is a measurement, not a guess.
+  const MAX_CENSUS_ELEMENTS = 2500;
+  const CENSUS_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE', 'BR', 'SVG', 'PATH']);
   // A repeated (selector, property) pair is collapsed into a pattern group.
   const GROUP_PATTERN_MIN = 3;
   let HARDCODED_ORDER = 0;
@@ -897,6 +901,67 @@
     return `--ntb-${bucket}-${hex2(rgba.r)}${hex2(rgba.g)}${hex2(rgba.b)}${suffix}`;
   }
 
+  /**
+   * Walk the visible DOM once (bounded) and total, per resolved colour, the area it
+   * paints as a background and how many visible elements draw it as text. Tokens
+   * are then stably sorted so the most-painted colours come first. Pure
+   * measurement: no colour is changed, nothing is dropped.
+   */
+  function rankByPaint(tokens) {
+    if (!document.body || !tokens.length) return;
+    const bgArea = new Map();
+    const inkHits = new Map();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const all = document.body.getElementsByTagName('*');
+    const limit = Math.min(all.length, MAX_CENSUS_ELEMENTS);
+    for (let i = 0; i < limit; i++) {
+      const el = all[i];
+      if (CENSUS_SKIP_TAGS.has(el.tagName)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      if (rect.bottom < 0 || rect.top > vh || rect.right < 0 || rect.left > vw) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility !== 'visible' || cs.display === 'none') continue;
+      const bg = parseComputedCssColor(cs.backgroundColor);
+      if (bg && bg.a > 0.5) {
+        const k = colorKeyOf(rgbToOklch(bg.r, bg.g, bg.b, bg.a));
+        bgArea.set(k, (bgArea.get(k) || 0) + Math.min(rect.width, vw) * Math.min(rect.height, vh));
+      }
+      let hasText = false;
+      for (const node of el.childNodes) {
+        if (node.nodeType === 3 && node.nodeValue.trim()) {
+          hasText = true;
+          break;
+        }
+      }
+      if (hasText) {
+        const ink = parseComputedCssColor(cs.color);
+        if (ink && ink.a > 0.5) {
+          const k = colorKeyOf(rgbToOklch(ink.r, ink.g, ink.b, ink.a));
+          inkHits.set(k, (inkHits.get(k) || 0) + 1);
+        }
+      }
+    }
+    for (const t of tokens) {
+      const k = t.originalOklch ? colorKeyOf(t.originalOklch) : '';
+      t.paintArea = Math.round(bgArea.get(k) || 0);
+      t.inkHits = inkHits.get(k) || 0;
+    }
+    // Stable sort: painted first (by area, then text hits); unpainted keep scan order.
+    const order = new Map(tokens.map((t, i) => [t, i]));
+    tokens.sort((a, b) => b.paintArea - a.paintArea || b.inkHits - a.inkHits || order.get(a) - order.get(b));
+    // Alias groups: tokens that resolve to the same colour share one leader (the first
+    // one in rank order). Followers carry `sameColorAs` so a UI can collapse them.
+    const leaderByKey = new Map();
+    for (const t of tokens) {
+      const k = t.originalOklch ? colorKeyOf(t.originalOklch) : '';
+      if (!k) continue;
+      if (!leaderByKey.has(k)) leaderByKey.set(k, t.key);
+      else t.sameColorAs = leaderByKey.get(k);
+    }
+  }
+
   function colorKeyOf(ok) {
     if (!ok) return '';
     const a = ok.a == null ? 1 : ok.a;
@@ -1428,6 +1493,7 @@
       }
 
       tokens.push(...virtualTokens);
+      rankByPaint(tokens);
     } finally {
       if (probe.parentNode) probe.parentNode.removeChild(probe);
       ownSheets.forEach((el, i) => {

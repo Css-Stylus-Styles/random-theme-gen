@@ -29,7 +29,10 @@ import {
   gamutSafeCss,
   generateHarmonies,
   randomInRange,
+  getContrastRatio,
 } from './color-math.js';
+import { PALETTE_SPEC, toneSeed, applyTone } from './palette-invariants.js';
+import { harmonizeCreativeTheme, enforceInkTierOrder } from './contrast-harmony.js';
 
 export const HARMONIES = ['monochromatic', 'analogous', 'complementary', 'split-complementary', 'triadic', 'tetradic'];
 
@@ -87,6 +90,8 @@ export function normalizeGeneratorParams(raw) {
     gamma: pick('gamma', 'gen-gamma', 1),
     temperature: pick('temperature', 'gen-temp', -10),
     mode: r.mode === 'light' ? 'light' : 'dark',
+    ...(r.rich === true ? { rich: true } : {}),
+    ...(r.creative === true ? { creative: true } : {}),
   };
 }
 
@@ -152,45 +157,394 @@ export function borderTokensFromBase(baseHue, neutralChroma, mode, remap, border
   };
 }
 
-export function generateCohesiveTheme(seed) {
-  const mode = seed.mode === 'light' ? 'light' : 'dark';
+const GAMUT_STEP = [
+  [-0.045, 0.003], [-0.03, 0.004], [-0.02, 0.003], [-0.012, 0.002], [-0.006, 0.0015], [0, 0],
+  [0.006, 0.0015], [0.012, 0.002], [0.02, 0.003], [0.03, 0.004], [0.045, 0.003],
+];
+
+/** Serialized L of a gamut-safe CSS colour. */
+function cssL(css) {
+  const ok = parseOklch(css);
+  return ok ? ok.l : null;
+}
+
+/** Slightly under the sRGB gamut ceiling so rounded/quantized output stays in gamut. */
+function fitChroma(l, h, want) {
+  const w = Math.max(0, Number.isFinite(want) ? want : 0);
+  return clamp(Math.min(w, maxSrgbChroma(l, h) * 0.92), 0, w);
+}
+
+/**
+ * Apply the tone anchors (black point / white point / gamma) to an ABSOLUTE L.
+ * `applyTone` is a single monotone map on [0,1], so an ordered ladder stays
+ * ordered and never leaves the unit interval.
+ */
+function applyAnchors(v, anchors) {
+  return clamp(applyTone(v, anchors || {}), 0, 1);
+}
+
+/**
+ * Contrast-driven ink ladder. Roles are solved from their contrast against
+ * `surfaces[0]` in quantized OKLCH L steps, so the primary->secondary->tertiary
+ * ratio steps hold BY CONSTRUCTION on every roll. Tried: full tinted ink, hue
+ * dropped to near-grey (contrast parity only), then grey.
+ */
+function buildInkLadder(seedL, hue, maxChroma, surfaces, spec, tone, bgCss) {
+  const bg = bgCss || surfaces[0];
+  const steps = spec.textSteps;
+  const ratiosOn = (css) => surfaces.map((s) => getContrastRatio(s, css));
+  const worstRatio = (css) => Math.min(...ratiosOn(css));
+  // Contrast is a steep non-linear function of L: below L ~ 0.25 every step of L
+  // buys almost nothing, so a *ratio* ladder cannot be built by walking L from
+  // black. Instead the ladder is anchored at the darkest (light) / lightest (dark)
+  // ink that still clears the primary floor and then walked toward the
+  // background in L until each tier drops by its ratio factor.
+  const dir = seedL > 0.5 ? 1 : -1; // from the extreme ink back toward the page
+  const extreme = seedL > 0.5 ? 1 : 0;
+  const at = (l, chroma) => gamutSafeCss(clamp(l, 0, 1), fitChroma(clamp(l, 0, 1), hue, chroma), hue);
+  const build = (chroma) => {
+    // Anchor: the ink closest to the pure extreme (uniform to every hue) that
+    // still clears the primary floor on the worst surface.
+    let anchorL = null;
+    // The anchor walks from the seed's own direction toward the extreme ink and
+    // stops at the FIRST L that clears the primary floor - it never crosses over
+    // to the opposite tone, so a light theme can't get white body text.
+    for (let i = 0; i <= 900; i += 1) {
+      const l = clamp(seedL + (dir * i) / 1000, 0, 1);
+      if (worstRatio(at(l, chroma)) >= spec.textPrimaryFloor) { anchorL = Math.round(l * 1000) / 1000; break; }
+    }
+    if (anchorL == null) anchorL = clamp(seedL, 0, 1);
+    const tp = at(anchorL, chroma);
+    // Walk AWAY from the extreme in L; each tier stops at its own ratio band.
+    const picks = [tp];
+    const targets = [tp ? worstRatio(tp) / steps['primary-secondary'] : spec.readingFloor];
+    for (let i = 1; i <= 1000 && picks.length < 3; i += 1) {
+      const l = Math.round((anchorL - dir * (i / 1000)) * 1000) / 1000;
+      if (l < 0 || l > 1) continue;
+      const css = at(l, chroma);
+      const want = picks.length === 1 ? targets[0] : targets[0] / steps['secondary-tertiary'];
+      if (worstRatio(css) <= want) picks.push(css);
+    }
+    while (picks.length < 3) picks.push(at(clamp(anchorL - dir * 0.06 * picks.length, 0, 1), chroma));
+    return picks;
+  };
+  const neutralC = Math.min(maxChroma, tone === 'dark' ? 0.008 : 0.012);
+  const candidates = [build(maxChroma), build(neutralC), build(0.0025), build(0)];
+  // Prefer the tinted ladder unless its anchor is so close to the extreme that
+  // the tint no longer reads; then fall back to progressively greyer ink.
+  const distinct = (set) => new Set(set.map((c) => c)).size === 3;
+  const ordered = (set) =>
+    set.length === 3 &&
+    (seedL > 0.5
+      ? parseOklch(set[0]).l > parseOklch(set[1]).l && parseOklch(set[1]).l > parseOklch(set[2]).l
+      : parseOklch(set[0]).l < parseOklch(set[1]).l && parseOklch(set[1]).l < parseOklch(set[2]).l);
+  const ok = candidates.find((set) => distinct(set) && ordered(set) && worstRatio(set[2]) >= spec.readingFloor);
+  return ok || candidates[candidates.length - 1];
+}
+
+/**
+ * Links must read against the page. The marker starts as the accent fill; when
+ * that fill is too low-chroma / too close to the surface (a pastel roll, a
+ * near-neutral seed), walk it toward the readable extreme IN ITS OWN HUE FAMILY
+ * so the link stays in band instead of collapsing into plain black text.
+ */
+function linkOn(fillCss, surfaceCss, wantC, readingFloor = 4.5) {
+  if (getContrastRatio(surfaceCss, fillCss) >= readingFloor) return fillCss;
+  const ok = parseOklch(fillCss);
+  if (!ok) return fillCss;
+  const dirs = ok.l >= (parseOklch(surfaceCss) || ok).l ? [1, -1] : [-1, 1];
+  for (const d of dirs) {
+    for (let i = 1; i <= 500; i += 1) {
+      const l = clamp(ok.l + (d * i) / 1000, 0, 1);
+      const c = clamp(Math.max(ok.c, wantC * 0.8), 0, 0.4);
+      const css = gamutSafeCss(l, fitChroma(l, ok.h, c), ok.h);
+      if (getContrastRatio(surfaceCss, css) >= readingFloor + 0.3) return css;
+    }
+  }
+  return fillCss;
+}
+
+/**
+ * The label colour that sits ON an accent fill. Picked by measuring, never by a
+ * fixed offset: walk the ink direction from the fill until the palette's content
+ * floor is met, and if the fill is too mid-toned for either extreme, nudge the
+ * fill itself rather than shipping an unreadable label.
+ */
+function contentOn(fillCss, tone, hue) {
+  const floor = PALETTE_SPEC.full.contentFloor || 4.5;
+  const dirs = tone === 'light' ? ['dark', 'light'] : ['light', 'dark'];
+  for (const d of dirs) {
+    const start = d === 'dark' ? 0.02 : 0.99;
+    const step = d === 'dark' ? 0.002 : -0.002;
+    for (let i = 0; i <= 480; i += 1) {
+      const l = clamp(start + step * i, 0.015, 0.99);
+      const css = gamutSafeCss(l, fitChroma(l, hue, 0.012), hue);
+      if (getContrastRatio(fillCss, css) >= floor + 0.35) return css;
+    }
+  }
+  return gamutSafeCss(tone === 'light' ? 0.03 : 0.97, 0.012, hue);
+}
+/**
+ * Tone-aware ladder shared by FULL and RICH. The absolute tables below are the
+ * spec (palette-invariants)’s minimum deltas at their canonical spacing; the
+ * seed shifts every rung, the anchors move the black/white ends, and dark/light
+ * are the same table read from opposite ends of the tone axis.
+ */
+export function generateToneLadderTheme(seed, ctx) {
+  const { mode, baseHue, accentHue } = ctx;
+  const tone = mode === 'light' ? 'light' : 'dark';
+  const anchors = { lift: seed.toneLift, gain: seed.toneGain, gamma: seed.toneGamma };
+  const r = ctx.rich ? PALETTE_SPEC.rich : PALETTE_SPEC.full;
+  const shift = clamp(Number(seed.lightnessShift) || 0, -0.05, 0.05);
+  const spreadK = clamp(seed.surfaceLightnessSpread == null ? 1 : seed.surfaceLightnessSpread, 0.6, 1.5);
+  // RICH tinted surfaces sit in a narrow, deliberately visible band; a seed can
+  // steer inside it but never out of it.
+  const surfaceChroma = ctx.rich
+    ? clamp(seed.surfaceChroma != null ? seed.surfaceChroma : 0.05, 0.035, r.surfaceChroma.max)
+    : clamp(ctx.neutralChroma, 0, r.surfaceChroma.max);
+  const inkChroma = ctx.rich ? Math.min(surfaceChroma * 0.35, r.textChromaMax) : surfaceChroma;
+  const statusChroma = clamp(ctx.accentChroma * 0.8, 0, r.statusChromaMax);
+  const STATUS_HUES = [145, 85, 25];
+
+  /** Elevation table: canonical step, seed spacing, anchors, then the band. */
+  const band = tone === 'light' ? r.surface.light : r.surface.dark;
+  const stepSize = Math.abs(band.step);
+  // Anchors are applied to the TABLE spacing, not to absolute rungs, so the tone
+  // controls can never push a rung out of the mode's band or flip its order.
+  const anchoredStep = stepSize * clamp(1 - (Number(seed.toneLift) || 0) * 0.5, 0.75, 1) * clamp(Number(seed.toneGain) || 1, 0.8, 1);
+  const table = (base, deltas) => deltas.map((d) => clamp(applyAnchors(base, anchors) + d * anchoredStep * spreadK, 0, 1) + shift);
+  const statusC = (h, l) => clamp(Math.min(statusChroma, maxSrgbChroma(l, h) * 0.92), 0, r.statusChromaMax);
+  void STATUS_HUES;
+  void statusC;
+  /**
+   * FINAL accent geometry. The fill spends its band's chroma floor no matter how
+   * neutral the seed is (a grey seed must not silently ship a grey "accent"); the
+   * gamut ceiling is applied last, inside fitChroma.
+   */
+  // A seed may steer the accent but never below its band's floor: a grey seed
+  // must not silently ship a grey "accent".
+  const fillC = clamp(Math.max(ctx.accentChroma, r.accent.chroma[0] + (ctx.rich ? 0.012 : 0)), r.accent.chroma[0], r.accent.chroma[1]);
+  const accentSeed = ctx.rich ? { ...seed, chroma: Math.max(ctx.accentChroma, r.accent.chroma[0] + 0.02) } : seed;
+  void accentSeed;
+  /**
+   * A hue's gamut ceiling depends strongly on L, so a fixed L can starve a RICH
+   * accent (yellow at L 0.52 tops out near C 0.11). Walk the band for the L that
+   * lets the accent spend its chroma; if no L can (a very constrained hue), take
+   * the most saturated L instead of a starved one.
+   */
+  const buildAccent = (toneName) => {
+    const light = toneName === 'light';
+    const accBand = light ? r.accent.light : r.accent.dark;
+    const nominal = clamp(light ? 0.52 : 0.74, accBand.l[0], accBand.l[1]);
+    let fillL = nominal;
+    if (ctx.rich) {
+      let best = -1;
+      for (let l = accBand.l[0]; l <= accBand.l[1] + 1e-9; l += 0.005) {
+        const c = Math.min(fillC, maxSrgbChroma(l, accentHue) * 0.92);
+        if (c > best) {
+          best = c;
+          fillL = l;
+        }
+        if (c >= fillC - 0.002) {
+          fillL = Math.min(Math.max(l, nominal - 0.05), nominal + 0.05);
+          break;
+        }
+      }
+    }
+    const chromaAt = (l, want) => fitChroma(l, accentHue, Math.min(want, Math.max(fillC, 0)));
+    return {
+      fillL,
+      accentCss: gamutSafeCss(fillL, chromaAt(fillL, fillC), accentHue),
+      markerCss: gamutSafeCss(fillL, chromaAt(fillL, Math.max(fillC, r.link.chroma[0])), accentHue),
+    };
+  };
+  /**
+   * Final authority on elevation. Light pages descend from --app-bg (app > S1 >
+   * S2 > S3) and dark pages rise (app < S1 < S2 < S3); either way the direction
+   * and the minimum delta are FIXED, and only the seed's position/spacing move.
+   */
+  const fitBand = (vals) => {
+    const b = tone === 'light' ? r.surface.light : r.surface.dark;
+    const gap = Math.abs(b.step);
+    const n = vals.length;
+    const dirn = tone === 'light' ? -1 : 1;
+    // Work in a monotone (ascending) space, fit, then return in ladder order.
+    const asc = dirn > 0 ? vals.slice() : vals.slice().reverse();
+    const raw = asc.map((v, i) => (i === 0 ? 0 : Math.max(v - asc[i - 1], gap)));
+    const stacked = [raw[0]];
+    for (let i = 1; i < n; i += 1) stacked.push(stacked[i - 1] + raw[i]);
+    const span = stacked[n - 1];
+    const room = b.max - b.min;
+    // Compress only when the seed's own spacing does not fit the band.
+    const k = span > room ? room / span : 1;
+    const start = clamp(
+      dirn > 0 ? Math.max(asc[0], b.min) : Math.min(asc[0], b.max - span * k),
+      dirn > 0 ? b.min : b.max - room,
+      dirn > 0 ? b.max - room : b.max,
+    );
+    const fitted = stacked.map((v, i) => clamp(start + dirn * k * v + (dirn > 0 ? 0 : 0), b.min, b.max));
+    // Re-establish the minimum delta after clamping (the band may be tight).
+    for (let i = 1; i < n; i += 1) {
+      if (dirn > 0) fitted[i] = Math.max(fitted[i], Math.min(fitted[i - 1] + gap, b.max));
+      else fitted[i] = Math.min(fitted[i], Math.max(fitted[i - 1] - gap, b.min));
+    }
+    return (dirn > 0 ? fitted : fitted.slice().reverse()).map((v) => clamp(v, 0.015, 0.995));
+  };
+  const STATUS_L = tone === 'light' ? (ctx.rich ? [0.36, 0.44, 0.44] : [0.32, 0.3, 0.42]) : ctx.rich ? [0.78, 0.84, 0.72] : [0.68, 0.74, 0.64];
+  const statusTint = (h, l) => clamp(Math.min(statusChroma, maxSrgbChroma(l, h) * 0.92), 0, r.statusChromaMax);
+  const light = tone === 'light';
+  const secondaryFill = gamutSafeCss(applyAnchors(light ? 0.78 : 0.26, anchors), fitChroma(light ? 0.78 : 0.26, baseHue, surfaceChroma * 1.3), baseHue);
+  const fillGeom = buildAccent(tone);
+  const accentCss = fillGeom.accentCss;
+  const surfaces = tone === 'light'
+    ? fitBand(table(ctx.rich ? 0.99 : 0.9, ctx.rich ? [0, -0.05, -0.1, -0.15] : [0, -0.03, -0.06, -0.094]))
+    : fitBand(table(ctx.rich ? 0.035 : 0.11, [0, 0.04, 0.09, 0.15]));
+  const surfaceCss = surfaces.map((l) => gamutSafeCss(l, fitChroma(l, baseHue, surfaceChroma), baseHue));
+  const inkSeed = applyAnchors(tone === 'light' ? 0.06 : 0.95, anchors);
+  const [tp, ts, tt] = buildInkLadder(inkSeed, baseHue, clamp(inkChroma, 0, r.textChromaMax), surfaceCss, r, tone, surfaceCss[0]);
+  const tpL = cssL(tp);
+  return {
+    '--app-bg': surfaceCss[0],
+    '--surface-1': surfaceCss[1],
+    '--surface-2': surfaceCss[2],
+    '--surface-3': surfaceCss[3],
+    '--text-primary': tp,
+    '--text-secondary': ts,
+    '--text-tertiary': tt,
+    '--primary-fill': accentCss,
+    '--primary-content': contentOn(accentCss, tone, accentHue),
+    '--secondary-fill': secondaryFill,
+    '--secondary-content': contentOn(secondaryFill, tone, baseHue),
+    '--border-dim': gamutSafeCss(
+      clamp((light ? 0.83 : 0.33) + shift, light ? 0.77 : 0.28, light ? 0.9 : 0.4),
+      fitChroma(light ? 0.83 : 0.33, baseHue, surfaceChroma * 1.2),
+      baseHue,
+    ),
+    '--border-strong': gamutSafeCss(
+      clamp((light ? 0.72 : 0.48) + shift, light ? 0.64 : 0.42, light ? 0.84 : 0.56),
+      fitChroma(light ? 0.72 : 0.48, baseHue, surfaceChroma * 1.4),
+      baseHue,
+    ),
+    '--accent-marker': linkOn(fillGeom.markerCss, surfaceCss[0], r.link.chroma[0], r.readingFloor),
+    '--status-success': gamutSafeCss(STATUS_L[0], statusTint(145, STATUS_L[0]), 145),
+    '--status-warning': gamutSafeCss(STATUS_L[1], statusTint(85, STATUS_L[1]), 85),
+    '--status-danger': gamutSafeCss(STATUS_L[2], statusTint(25, STATUS_L[2]), 25),
+  };
+}
+
+/**
+ * PASTEL identity (see palette-invariants.js): high-lightness hue-tinted surfaces
+ * with a guaranteed elevation delta, a deliberate pastel accent band, and
+ * harmonized hue-tinted ink. Surfaces take their tint from OKLCH chroma in the
+ * pastel band at the surface's OWN hue family (never a flat neutral slab); the
+ * accent is the lowest in-band L that still reads AA against the ink.
+ */
+export function generatePastelTheme(seed, ctx) {
+  const r = PALETTE_SPEC.pastel;
+  const { tone, boost, baseHue, accentHue, secondaryHue, textHue } = ctx;
+  const toneName = tone === 'dark' ? 'dark' : 'light';
+  const band = r.surface[toneName];
+  const gap = Math.abs(band.step);
+  const chromaBand = r.surfaceChroma[toneName];
+  const inkBand = r.inkChroma[toneName];
+  const accBand = r.accent[toneName];
+  const shift = clamp(Number(seed.lightnessShift) || 0, -0.02, 0.02);
+  const wantTint = clamp(ctx.tintBase * (seed.pastelTintWeight == null ? 1 : seed.pastelTintWeight), chromaBand[0] * 1.6, chromaBand[1]);
+  const wantInk = clamp(ctx.textRatio * 0.09, inkBand[0], inkBand[1]);
+  const wantAccent = clamp(Math.max(ctx.accentRatio * 0.16, r.accent.chroma[0] + 0.012), r.accent.chroma[0], r.accent.chroma[1]);
+  const light = toneName === 'light';
+  // Elevation: light descends from the page, dark rises; the same minimum step.
+  const surfaceLs = light
+    ? [0, 1, 2, 3].map((i) => clamp(0.978 - gap * i + shift, band.min, band.max))
+    : [0, 1, 2, 3].map((i) => clamp(0.135 + gap * i + shift, band.min, band.max));
+  const rung = (i) => clamp(wantTint * [1, 0.78, 1.3, 0.92][i], chromaBand[0], chromaBand[1]);
+  const surfaces = surfaceLs.map((l, i) => gamutSafeCss(l, fitChroma(l, baseHue, rung(i)), baseHue));
+  // Ink: anchored at the readable extreme, walked away by ratio (as in FULL).
+  const inkSeedL = light ? 0.3 : 0.915;
+  const [tp, ts, tt] = buildInkLadder(inkSeedL, textHue, wantInk, surfaces, r, toneName, surfaces[0]);
+  const fillAgainstInk = (fillHue, inkCss, lo, hi, wantC) => {
+    for (let l = lo; l <= hi + 1e-9; l += 0.005) {
+      const css = gamutSafeCss(l, fitChroma(l, fillHue, wantC), fillHue);
+      if (getContrastRatio(css, inkCss) >= 4.8) return css;
+    }
+    return gamutSafeCss(hi, fitChroma(hi, fillHue, wantC), fillHue);
+  };
+  const fillL = clamp(0.68 + boost * 0.5 + shift * 0.5, accBand.l[0], accBand.l[1]);
+  const primaryFill = fillAgainstInk(accentHue, tp, fillL, accBand.l[1], wantAccent);
+  const secL = light ? clamp(surfaceLs[3] - gap, accBand.l[0], accBand.l[1]) : clamp(surfaceLs[1] + gap, accBand.l[0], accBand.l[1]);
+  const secondaryFill = fillAgainstInk(secondaryHue, tp, secL, accBand.l[1], clamp(wantTint * 2.2, 0.03, 0.07));
+  const contentFor = (fillCss) => {
+    const dark = gamutSafeCss(0.22, 0.018, accentHue);
+    const pale = gamutSafeCss(0.97, 0.018, accentHue);
+    return getContrastRatio(fillCss, dark) >= getContrastRatio(fillCss, pale) ? dark : pale;
+  };
+  const statusL = light ? [0.45, 0.42, 0.43] : [0.79, 0.83, 0.76];
+  const statusC = clamp(Math.min(wantAccent, r.statusChromaMax), 0, r.statusChromaMax);
+  const STATUS_HUES = [148, 75, 25];
+  const borderL = light ? [0.858, 0.756] : [0.325, 0.455];
+  const borderC = (i) => clamp(wantTint * [1.2, 1.45][i], chromaBand[0], chromaBand[1]);
+  return {
+    '--app-bg': surfaces[0],
+    '--surface-1': surfaces[1],
+    '--surface-2': surfaces[2],
+    '--surface-3': surfaces[3],
+    '--text-primary': tp,
+    '--text-secondary': ts,
+    '--text-tertiary': tt,
+    '--primary-fill': primaryFill,
+    '--primary-content': contentFor(primaryFill),
+    '--secondary-fill': secondaryFill,
+    '--secondary-content': contentFor(secondaryFill),
+    '--border-dim': gamutSafeCss(borderL[0], fitChroma(borderL[0], baseHue, borderC(0)), baseHue),
+    '--border-strong': gamutSafeCss(borderL[1], fitChroma(borderL[1], baseHue, borderC(1)), baseHue),
+    '--accent-marker': linkOn(primaryFill, surfaces[0], r.link.chroma[0], r.readingFloor),
+    '--status-success': gamutSafeCss(statusL[0], statusC, STATUS_HUES[0]),
+    '--status-warning': gamutSafeCss(statusL[1], statusC, STATUS_HUES[1]),
+    '--status-danger': gamutSafeCss(statusL[2], statusC, STATUS_HUES[2]),
+  };
+}
+/**
+ * Public entry point. Owns the seed-level decisions every mode shares - tone, the
+ * tone-map anchors, temperature, and the hue/harmony spread - then hands off to
+ * the mode's identity builder. Downstream builders read `PALETTE_SPEC`, so the
+ * mode invariants are enforced by construction rather than by luck.
+ */
+export function generateCohesiveTheme(rawSeed) {
+  const seed = rawSeed && typeof rawSeed === 'object' ? rawSeed : {};
+  const tone = toneSeed(seed);
+  const mode = tone === 'light' ? 'light' : 'dark';
   const lift = clamp(seed.lift != null ? seed.lift : 0.05, 0, 0.2);
   const gain = clamp(seed.gain != null ? seed.gain : 0.95, 0.8, 1);
   const gamma = clamp(seed.gamma != null ? seed.gamma : 1, 0.5, 2);
-  const remap = (l) => clamp(lift + (gain - lift) * Math.pow(clamp(l, 0, 1), 1 / gamma), 0, 1);
+  const anchors = { lift, gain, gamma };
 
-  const fillTargetL = mode === 'light' ? 0.38 : 0.62;
-  const refL = remap(fillTargetL);
-  const tempShift = ((seed.temperature || 0) / 100) * 15 * ((refL - 0.5) * 2);
-  const baseHue = normaliseHue(seed.hue + tempShift);
+  // Temperature leans warm (+) / cool (-); it is a no-op at mid grey, so a seed
+  // at 0 reproduces the plain hue verbatim.
+  const temperature = clamp(Number(seed.temperature) || 0, -100, 100);
+  const baseHue = normaliseHue((seed.hue != null ? seed.hue : Math.random() * 360) + (temperature / 100) * 24);
 
   const accentRange = seed.accentChromaRange || [0, 0.4];
   const neutralRange = seed.neutralChromaRange || [0.008, 0.035];
-  const chroma = seed.chroma != null ? seed.chroma : seed.accentChroma;
-  const accentChroma = clamp(chroma, accentRange[0], accentRange[1]);
-  const neutralChroma =
-    seed.neutralChroma != null
-      ? clamp(seed.neutralChroma, neutralRange[0], neutralRange[1])
-      : clamp(accentChroma * 0.14, neutralRange[0], neutralRange[1]);
+  const accentChroma = clamp(seed.chroma != null ? seed.chroma : (seed.accentChroma != null ? seed.accentChroma : 0.15), accentRange[0], accentRange[1]);
+  const neutralChroma = clamp(accentChroma * 0.14, neutralRange[0], neutralRange[1]);
+  void anchors;
 
+  const pastelTone = seed.pastelTone === 'light' || seed.pastelTone === 'dark' ? seed.pastelTone : tone;
   const harmonyHues = generateHarmonies(baseHue, seed.harmony, seed.spread);
   const accentHue = normaliseHue(harmonyHues.length ? harmonyHues[0] : baseHue);
+  const seedWithAnchors = { ...seed, mode, toneLift: lift, toneGain: gain, toneGamma: gamma, temperature, hue: baseHue };
+
+  if (seed.creative === true) {
+    const spread = clamp(seed.spread != null ? seed.spread : 30, 15, 120);
+    const creativeSeed = { ...seedWithAnchors, hue: baseHue, accentHue: normaliseHue(accentHue), spreadBase: spread };
+    // Generation keeps its split-hue / polarity freedom; the harmonic repair pass
+    // then fixes ONLY violations (ink floors per surface, ink tier order, the
+    // link band, and content-on-fill), never the palette's character.
+    return enforceInkTierOrder(harmonizeCreativeTheme(generateCreativeTheme(creativeSeed), { mode }), {});
+  }
 
   if (seed.pastel === true) {
-    const secondaryHue = normaliseHue(harmonyHues.length > 1 ? harmonyHues[1] : baseHue);
-    const gamutC = (l, h, ratio, cap) => {
-      const lim = maxSrgbChroma(l, h);
-      return clamp(Math.min(lim * ratio, cap), 0, 0.4);
-    };
-    // An explicit light/dark pastel tone wins; `mix` (or none) follows the seed's mode.
-    const tone = seed.pastelTone === 'light' || seed.pastelTone === 'dark' ? seed.pastelTone : mode;
     const boost = pastelHueLightnessBoost(accentHue);
-    const accentRatio = clamp(
-      seed.pastelAccentRatio != null ? seed.pastelAccentRatio : tone === 'dark' ? 0.72 : 0.78,
-      0.5,
-      0.92,
-    );
-    const tintBase = clamp(seed.pastelTint != null ? seed.pastelTint : tone === 'dark' ? 0.024 : 0.026, 0.012, 0.042);
     const textStyle = seed.pastelTextStyle || 'accent';
     const textHue =
       textStyle === 'contrast'
@@ -198,162 +552,32 @@ export function generateCohesiveTheme(seed) {
         : textStyle === 'same'
           ? baseHue
           : accentHue;
-    const textRatio = clamp(seed.pastelTextRatio != null ? seed.pastelTextRatio : 0.8, 0.52, 0.94);
-
-    if (tone === 'light') {
-      const appL = clamp(0.942 + (seed.lightnessShift || 0), 0.915, 0.96);
-      const s1L = clamp(appL + 0.036, 0.965, 0.986);
-      const s2L = clamp(appL - 0.032, 0.885, 0.93);
-      const s3L = clamp(s1L + 0.014, 0.98, 0.995);
-      const fillL = clamp(0.8 + boost + (seed.lightnessShift || 0) * 0.5, 0.76, 0.875);
-      const fillC = clamp(gamutC(fillL, accentHue, accentRatio, 0.132), 0.062, 0.132);
-      const primaryFill = gamutSafeCss(fillL, fillC, accentHue);
-
-      const secL = clamp(appL - 0.052, 0.865, 0.915);
-      const secC = clamp(gamutC(secL, secondaryHue, 0.46, 0.058), 0.022, 0.058);
-
-      const STATUS_HUES = [148, 72, 22];
-      const STATUS_L = [0.65, 0.72, 0.63];
-      let statusC = 0.125;
-      while (
-        statusC > 0 &&
-        STATUS_HUES.some((h, i) => {
-          const q = roundedOklch(STATUS_L[i], statusC, h);
-          return isGamutClipped(q.l, q.c, q.h);
-        })
-      ) {
-        statusC = Math.max(0, Math.round((statusC - 0.001) * 1000) / 1000);
-      }
-
-      const tpL = clamp(seed.pastelTextL != null ? seed.pastelTextL : 0.295, 0.245, 0.345);
-      const tsL = clamp(tpL + 0.145, 0.4, 0.475);
-      const ttL = clamp(tpL + 0.255, 0.52, 0.6);
-      const onPrimL = clamp(tpL - 0.03, 0.22, 0.295);
-      const onSecL = clamp(tpL - 0.01, 0.24, 0.315);
-
-      return {
-        '--app-bg': gamutSafeCss(appL, gamutC(appL, baseHue, 0.82, tintBase), baseHue),
-        '--surface-1': gamutSafeCss(s1L, gamutC(s1L, baseHue, 0.7, tintBase * 0.42), baseHue),
-        '--surface-2': gamutSafeCss(s2L, gamutC(s2L, baseHue, 0.84, tintBase * 1.18), baseHue),
-        '--surface-3': gamutSafeCss(s3L, gamutC(s3L, baseHue, 0.65, tintBase * 0.28), baseHue),
-        '--text-primary': gamutSafeCss(tpL, gamutC(tpL, textHue, textRatio, 0.105), textHue),
-        '--text-secondary': gamutSafeCss(tsL, gamutC(tsL, textHue, textRatio * 0.92, 0.095), textHue),
-        '--text-tertiary': gamutSafeCss(ttL, gamutC(ttL, textHue, textRatio * 0.82, 0.082), textHue),
-        '--primary-fill': primaryFill,
-        '--primary-content': gamutSafeCss(onPrimL, gamutC(onPrimL, accentHue, 0.82, 0.095), accentHue),
-        '--secondary-fill': gamutSafeCss(secL, secC, secondaryHue),
-        '--secondary-content': gamutSafeCss(onSecL, gamutC(onSecL, secondaryHue, 0.8, 0.09), secondaryHue),
-        '--border-dim': gamutSafeCss(0.855, gamutC(0.855, baseHue, 0.72, tintBase * 1.15), baseHue),
-        '--border-strong': gamutSafeCss(0.755, gamutC(0.755, baseHue, 0.75, tintBase * 1.45), baseHue),
-        '--accent-marker': primaryFill,
-        '--status-success': gamutSafeCss(STATUS_L[0], statusC, STATUS_HUES[0]),
-        '--status-warning': gamutSafeCss(STATUS_L[1], statusC, STATUS_HUES[1]),
-        '--status-danger': gamutSafeCss(STATUS_L[2], statusC, STATUS_HUES[2]),
-      };
-    }
-
-    // Dark pastel
-    const appL = clamp(0.175 + (seed.lightnessShift || 0), 0.15, 0.205);
-    const s1L = clamp(appL + 0.048, 0.2, 0.26);
-    const s2L = clamp(s1L + 0.044, 0.245, 0.31);
-    const s3L = clamp(s2L + 0.044, 0.29, 0.355);
-    const fillL = clamp(0.8 + boost * 0.5, 0.77, 0.855);
-    const fillC = clamp(gamutC(fillL, accentHue, accentRatio, 0.118), 0.062, 0.118);
-    const primaryFill = gamutSafeCss(fillL, fillC, accentHue);
-
-    const secL = clamp(s2L + 0.035, 0.285, 0.345);
-    const secC = clamp(gamutC(secL, secondaryHue, 0.5, 0.044), 0.018, 0.044);
-
-    const STATUS_HUES = [148, 78, 22];
-    const STATUS_L = [0.78, 0.82, 0.75];
-    let statusC = 0.115;
-    while (
-      statusC > 0 &&
-      STATUS_HUES.some((h, i) => {
-        const q = roundedOklch(STATUS_L[i], statusC, h);
-        return isGamutClipped(q.l, q.c, q.h);
-      })
-    ) {
-      statusC = Math.max(0, Math.round((statusC - 0.001) * 1000) / 1000);
-    }
-
-    const tpL = clamp(seed.pastelTextL != null ? seed.pastelTextL : 0.915, 0.885, 0.945);
-    const tsL = clamp(tpL - 0.145, 0.74, 0.805);
-    const ttL = clamp(tpL - 0.305, 0.58, 0.645);
-
-    return {
-      '--app-bg': gamutSafeCss(appL, gamutC(appL, baseHue, 0.45, tintBase), baseHue),
-      '--surface-1': gamutSafeCss(s1L, gamutC(s1L, baseHue, 0.46, tintBase * 1.15), baseHue),
-      '--surface-2': gamutSafeCss(s2L, gamutC(s2L, baseHue, 0.48, tintBase * 1.3), baseHue),
-      '--surface-3': gamutSafeCss(s3L, gamutC(s3L, baseHue, 0.48, tintBase * 1.4), baseHue),
-      '--text-primary': gamutSafeCss(tpL, gamutC(tpL, textHue, textRatio, 0.072), textHue),
-      '--text-secondary': gamutSafeCss(tsL, gamutC(tsL, textHue, textRatio * 0.92, 0.085), textHue),
-      '--text-tertiary': gamutSafeCss(ttL, gamutC(ttL, textHue, textRatio * 0.82, 0.075), textHue),
-      '--primary-fill': primaryFill,
-      '--primary-content': gamutSafeCss(0.245, gamutC(0.245, accentHue, 0.8, 0.088), accentHue),
-      '--secondary-fill': gamutSafeCss(secL, secC, secondaryHue),
-      '--secondary-content': gamutSafeCss(0.895, gamutC(0.895, secondaryHue, 0.78, 0.068), secondaryHue),
-      '--border-dim': gamutSafeCss(0.335, gamutC(0.335, baseHue, 0.48, 0.028), baseHue),
-      '--border-strong': gamutSafeCss(0.465, gamutC(0.465, baseHue, 0.48, 0.036), baseHue),
-      '--accent-marker': primaryFill,
-      '--status-success': gamutSafeCss(STATUS_L[0], statusC, STATUS_HUES[0]),
-      '--status-warning': gamutSafeCss(STATUS_L[1], statusC, STATUS_HUES[1]),
-      '--status-danger': gamutSafeCss(STATUS_L[2], statusC, STATUS_HUES[2]),
-    };
-  }
-
-  const L =
-    mode === 'dark'
-      ? { app: 0.14, s1: 0.19, s2: 0.24, s3: 0.29, tp: 0.94, ts: 0.72, tt: 0.52, fill: 0.62, secFill: 0.26, secText: 0.86, onAccent: 0.99, success: 0.68, warning: 0.74, danger: 0.6 }
-      : { app: 0.86, s1: 0.81, s2: 0.76, s3: 0.71, tp: 0.06, ts: 0.28, tt: 0.48, fill: 0.38, secFill: 0.74, secText: 0.14, onAccent: 0.01, success: 0.32, warning: 0.26, danger: 0.4 };
-
-  if (seed.lightnessShift) {
-    Object.keys(L).forEach((k) => {
-      L[k] = clamp(L[k] + seed.lightnessShift, 0, 1);
+    return generatePastelTheme(seedWithAnchors, {
+      tone: pastelTone,
+      boost,
+      baseHue,
+      accentHue,
+      secondaryHue: normaliseHue(harmonyHues.length > 1 ? harmonyHues[1] : baseHue),
+      tintBase: clamp(seed.pastelTint != null ? seed.pastelTint : pastelTone === 'dark' ? 0.024 : 0.026, 0.012, 0.042),
+      textHue,
+      textRatio: clamp(seed.pastelTextRatio != null ? seed.pastelTextRatio : 0.8, 0.52, 0.94),
+      accentRatio: clamp(seed.pastelAccentRatio != null ? seed.pastelAccentRatio : pastelTone === 'dark' ? 0.72 : 0.78, 0.5, 0.92),
+      accentChroma,
+      neutralChroma,
+      mode,
+      rich: false,
     });
   }
-  if (seed.surfaceLightnessSpread && seed.surfaceLightnessSpread !== 1) {
-    const k = clamp(seed.surfaceLightnessSpread, 0.4, 1.6);
-    const dir = mode === 'light' ? -1 : 1;
-    L.s1 = clamp(L.app + dir * 0.05 * k, 0, 1);
-    L.s2 = clamp(L.app + dir * 0.1 * k, 0, 1);
-    L.s3 = clamp(L.app + dir * 0.15 * k, 0, 1);
-  }
 
-  let statusChroma = clamp(accentChroma * 0.8, 0, 0.4);
-  const STATUS_HUES = [145, 85, 25];
-  const STATUS_L = [L.success, L.warning, L.danger];
-  while (
-    statusChroma > 0 &&
-    STATUS_HUES.some((h, i) => {
-      const q = roundedOklch(remap(STATUS_L[i]), statusChroma, h);
-      return isGamutClipped(q.l, q.c, q.h);
-    })
-  ) {
-    statusChroma = Math.max(0, Math.round((statusChroma - 0.001) * 1000) / 1000);
-  }
-
-  const primaryFill = gamutSafeCss(remap(L.fill), accentChroma, accentHue);
-  return {
-    '--app-bg': gamutSafeCss(remap(L.app), neutralChroma, baseHue),
-    '--surface-1': gamutSafeCss(remap(L.s1), neutralChroma, baseHue),
-    '--surface-2': gamutSafeCss(remap(L.s2), neutralChroma, baseHue),
-    '--surface-3': gamutSafeCss(remap(L.s3), neutralChroma, baseHue),
-    '--text-primary': gamutSafeCss(remap(L.tp), neutralChroma, baseHue),
-    '--text-secondary': gamutSafeCss(remap(L.ts), neutralChroma, baseHue),
-    '--text-tertiary': gamutSafeCss(remap(L.tt), neutralChroma, baseHue),
-    '--primary-fill': primaryFill,
-    '--primary-content': gamutSafeCss(remap(L.onAccent), neutralChroma * 0.5, accentHue),
-    '--secondary-fill': gamutSafeCss(remap(L.secFill), neutralChroma * 1.5, baseHue),
-    '--secondary-content': gamutSafeCss(remap(L.secText), neutralChroma, baseHue),
-    ...borderTokensFromBase(baseHue, neutralChroma, mode, remap, null),
-    '--accent-marker': primaryFill,
-    '--status-success': gamutSafeCss(remap(L.success), statusChroma, 145),
-    '--status-warning': gamutSafeCss(remap(L.warning), statusChroma, 85),
-    '--status-danger': gamutSafeCss(remap(L.danger), statusChroma, 25),
-  };
+  return generateToneLadderTheme(seedWithAnchors, {
+    mode,
+    baseHue,
+    accentHue,
+    accentChroma,
+    neutralChroma,
+    rich: seed.rich === true,
+  });
 }
-
 export function generateCreativeTheme(seed = {}) {
   const rules = {
     splitHues: true,
@@ -668,7 +892,7 @@ export const SHUFFLE_BOUND_SPEC = {
   maxChroma: { lo: 0, hi: 0.4 },
   minLight: { lo: 0, hi: 1 },
   maxLight: { lo: 0, hi: 1 },
-};
+}
 
 export function sanitizeShuffleBounds(raw) {
   const fallback = { minHue: 0, maxHue: 360, minChroma: 0, maxChroma: 0.3, minLight: 0.05, maxLight: 0.98 };
@@ -688,5 +912,6 @@ export function sanitizeShuffleBounds(raw) {
       out[hi] = t;
     }
   });
+  return out;
   return out;
 }

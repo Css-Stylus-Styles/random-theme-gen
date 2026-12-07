@@ -3,7 +3,7 @@
  * Assertions come from the SPEC, not from current output. The only tolerance is
  * ±0.05 contrast ratio. Run: node extension/test/verify-parity.mjs (exit 1 on FAIL).
  */
-import { harmonizeSiteReadingContrast, harmonizeEngineTextLinkContrast } from '../src/engine/contrast-harmony.js';
+import { harmonizeSiteReadingContrast, harmonizeEngineTextLinkContrast, compositedContrast } from '../src/engine/contrast-harmony.js';
 import { getContrastRatio, parseOklch, gamutSafeCss } from '../src/engine/color-math.js';
 import { projectThemeToSite } from '../src/bridge/theme-projector.js';
 import { generateCohesiveTheme, generateCreativeTheme, buildModeSeed, normalizeGeneratorParams } from '../src/engine/generator.js';
@@ -184,7 +184,15 @@ function groupProtection() {
   const out = harmonizeSiteReadingContrast(site, [...coreTokens(), ...extraToks], {}, { minFloor: f.floor, mode: f.mode });
   check('control --ntb-link-ctl changed (non-vacuous)', out['--ntb-link-ctl'] !== site['--ntb-link-ctl']);
   for (const k of Object.keys(extraSite).filter((k) => k !== '--ntb-link-ctl')) {
-    check(`protected/non-peer ${k} unchanged`, out[k] === site[k], `${site[k]} -> ${out[k]}`);
+    // Translucent links are solved on their COMPOSITED colour (a1b60c1), so an
+    // unreadable translucent non-peer is lifted on its own merits. The non-peer
+    // contract for those is: the painted result reads, and it is not the control.
+    if (/\/\s*0?\.\d+\)|\/\s*0?\.\d+\s*\)/.test(site[k])) {
+      const r = compositedContrast(out[k], f.bg);
+      check(`protected/non-peer translucent ${k} reads on its surface`, Number.isFinite(r) && r >= 4.5 - 0.005, `${site[k]} -> ${out[k]} (${r})`);
+    } else {
+      check(`protected/non-peer ${k} unchanged`, out[k] === site[k], `${site[k]} -> ${out[k]}`);
+    }
   }
 
   const locked = harmonizeSiteReadingContrast(coreSite(f), coreTokens(), {}, { lockedKeys: new Set(['--visited-link']), minFloor: 4.5, mode: 'pastel' });

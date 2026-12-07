@@ -34,6 +34,9 @@ const MAX_RATIO = 21;
 const SAMPLE_COUNT = 64;
 const CHROMA_TIE = 0.005;
 const BAND_EPSILON = 0.005;
+// The smallest elevation step a surface ladder may show (matches
+// palette-invariants MIN_VISIBLE_DELTA_L: two rungs must never read as one slab).
+const MIN_VISIBLE_DELTA_L = 0.01;
 
 // Per-mode reading-contrast bands, kept in lock-step with palette-invariants:
 // every mode shares the 4.5 WCAG AA reading floor, so a band can never open
@@ -516,6 +519,26 @@ export function harmonizeCreativeTheme(theme, { floor = 3, tone = null, lockedTo
     });
   };
 
+  /**
+   * Creative keeps its polarity freedom, but the elevation ladder still holds:
+   * if a middle rung collapsed or flipped, push it back to the nearest monotone
+   * position with the minimum visible delta. Only the offending rung moves.
+   */
+  const repairLadder = () => {
+    const keys = CREATIVE_SURFACES;
+    const dirn = (parseOklch(out[keys[0]]) || { l: 0 }).l >= 0.5 ? -1 : 1;
+    for (let i = 1; i < keys.length; i += 1) {
+      if (locked.has(keys[i])) continue;
+      const prev = parseOklch(out[keys[i - 1]]);
+      const cur = parseOklch(out[keys[i]]);
+      if (!prev || !cur) continue;
+      if ((cur.l - prev.l) * dirn < MIN_VISIBLE_DELTA_L) {
+        const want = clamp(prev.l + dirn * MIN_VISIBLE_DELTA_L, 0.015, 0.995);
+        out[keys[i]] = gamutSafeCss(want, cur.c, cur.h);
+      }
+    }
+  };
+
   repairText(floor);
 
   if (!locked.has('--accent-marker') && parseOklch(out['--accent-marker'])) {
@@ -529,6 +552,8 @@ export function harmonizeCreativeTheme(theme, { floor = 3, tone = null, lockedTo
   }
 
   repairText(floor);
+  repairLadder();
+  repairText(floor);
 
   [['--primary-fill', '--primary-content'], ['--secondary-fill', '--secondary-content']].forEach(([fillKey, contentKey]) => {
     if (locked.has(contentKey) || !parseOklch(out[fillKey]) || !parseOklch(out[contentKey])) return;
@@ -537,5 +562,42 @@ export function harmonizeCreativeTheme(theme, { floor = 3, tone = null, lockedTo
   });
 
   void toneResolved;
+  return out;
+}
+
+/**
+ * Order repair: a lower ink tier must never read LOUDER than the tier above it
+ * on any reading surface (tertiary quieter than secondary, secondary quieter
+ * than primary). Monotonic in "loudness", so it converges in one sweep and only
+ * ever darkens/brightens the offending tier away from the surface.
+ */
+export function enforceInkTierOrder(theme, { lockedTokens = new Set() } = {}) {
+  if (!theme || typeof theme !== 'object') return theme;
+  const locked = lockedTokens instanceof Set ? lockedTokens : new Set(Array.isArray(lockedTokens) ? lockedTokens : []);
+  const out = { ...theme };
+  const surfaces = READING_SURFACES.map((k) => out[k]).filter((css) => parseOklch(css));
+  if (!surfaces.length) return out;
+  const loud = (css) => (css ? Math.max(...surfaces.map((s) => getContrastRatio(s, css))) : 0);
+  // Walk from the loudest tier down: tertiary must stay below secondary.
+  const pairs = [['--text-secondary', '--text-tertiary']];
+  pairs.forEach(([upper, lower]) => {
+    if (locked.has(lower) || !parseOklch(out[upper]) || !parseOklch(out[lower])) return;
+    const ceiling = loud(out[upper]) * 0.995;
+    if (loud(out[lower]) <= ceiling) return;
+    const ok = parseOklch(out[lower]);
+    const dirs = ok.l > 0.5 ? [-1, 1] : [1, -1];
+    // Move the lower tier away from the surfaces (keeps its hue, loses loudness).
+    for (let d = 8; d <= 1000; d += 1) {
+      for (const sgn of dirs) {
+        const l = ok.l + sgn * d * 0.001;
+        if (l < 0 || l > 1) continue;
+        const trial = gamutSafeCss(l, ok.c, ok.h);
+        if (loud(trial) <= ceiling) {
+          out[lower] = trial;
+          return;
+        }
+      }
+    }
+  });
   return out;
 }

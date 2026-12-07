@@ -137,6 +137,7 @@ const MODULE_FILES = [
   'engine/presets.js',
   'engine/color-adjust.js',
   'engine/contrast-harmony.js',
+  'engine/palette-invariants.js',
   'engine/generator.js',
   'engine/fine-tune.js',
   'bridge/auto-mapper.js',

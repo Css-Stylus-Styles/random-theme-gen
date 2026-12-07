@@ -145,6 +145,7 @@ export function initStudio(config = {}) {
 
     // Scanned website tokens (unlimited N)
     scannedTokens: [],
+    paintedPairs: [],
     classifiedTokens: [],
     siteTokens: {},
     // Colour picks made by hand on individual site variables while tuning. They
@@ -756,6 +757,7 @@ export function initStudio(config = {}) {
         existingSiteTokens: state.siteTokens,
         fineTuneLayers: state.fineTuneLayers,
         contrastFloor: activeContrastFloor(),
+        paintedPairs: state.paintedPairs,
         shuffleMode: state.shuffleMode || 'full',
       });
       adoptProjection(projected);
@@ -769,6 +771,7 @@ export function initStudio(config = {}) {
         skipStructure: true,
         fineTuneLayers: state.fineTuneLayers,
         contrastFloor: activeContrastFloor(),
+        paintedPairs: state.paintedPairs,
         shuffleMode: state.shuffleMode || 'full',
       });
       state.siteTokens = projected.siteTokens || {};
@@ -3289,6 +3292,7 @@ export function initStudio(config = {}) {
     state.siteMode = tabState.siteMode === 'light' ? 'light' : 'dark';
     state.paused = Boolean(tabState.paused);
     state.scannedTokens = Array.isArray(tabState.tokens) ? tabState.tokens : [];
+    state.paintedPairs = Array.isArray(tabState.paintedPairs) ? tabState.paintedPairs : [];
     state.diagnostics = tabState.diagnostics || { scannedCount: state.scannedTokens.length, injectedCount: 0, stubbornCount: 0, verifiedChangedCount: 0 };
     state.siteMeta = getSiteMeta(state.store, state.siteKey);
 
@@ -3373,6 +3377,7 @@ export function initStudio(config = {}) {
         existingSiteTokens: (draft && draft.siteTokens) || {},
         fineTuneLayers: state.fineTuneLayers,
         contrastFloor: activeContrastFloor(),
+        paintedPairs: state.paintedPairs,
         shuffleMode: state.shuffleMode || 'full',
       }),
     );
@@ -3595,6 +3600,7 @@ export function initStudio(config = {}) {
         existingSiteTokens: {},
         fineTuneLayers: state.fineTuneLayers,
         contrastFloor: activeContrastFloor(),
+        paintedPairs: state.paintedPairs,
         shuffleMode: state.shuffleMode || 'full',
       }),
     );
@@ -5029,6 +5035,7 @@ export function initStudio(config = {}) {
       } else if (message.type === MSG.TAB_TOKENS_UPDATED && message.tabState && message.tabState.url) {
         // Merge updated tokens smoothly
         state.scannedTokens = message.tabState.tokens || state.scannedTokens;
+        state.paintedPairs = message.tabState.paintedPairs || state.paintedPairs;
         state.siteMode = message.tabState.siteMode || state.siteMode;
         if (message.tabState.diagnostics) state.diagnostics = message.tabState.diagnostics;
         adoptProjection(
@@ -5036,6 +5043,7 @@ export function initStudio(config = {}) {
             existingSiteTokens: state.siteTokens,
             fineTuneLayers: state.fineTuneLayers,
             contrastFloor: activeContrastFloor(),
+        paintedPairs: state.paintedPairs,
             shuffleMode: state.shuffleMode || 'full',
           }),
         );

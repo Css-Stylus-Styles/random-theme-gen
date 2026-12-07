@@ -197,6 +197,7 @@
         url: location.href,
         mode: state.siteMode,
         tokens: state.tokens,
+        paintedPairs: state.paintedPairs || [],
       });
       if (projResp && projResp.ok && projResp.resolved) {
         const r = projResp.resolved;
@@ -273,6 +274,9 @@
     scanning = true;
     try {
       const res = await scanner.scanPageTokens();
+      // Painted (ink, surface) pairs for the per-element contrast floor. Measured
+      // on the original page; a few ms, bounded by the scanner's census limits.
+      state.paintedPairs = scanner.collectPaintedPairs().pairs;
       const prevMode = state.siteMode;
       state.url = location.href;
       state.hostname = location.hostname.toLowerCase();
@@ -330,6 +334,7 @@
       hostname: location.hostname.toLowerCase(),
       siteMode: state.siteMode,
       tokens: state.tokens,
+      paintedPairs: state.paintedPairs || [],
       scannedSheets: state.scannedSheets,
       externalSheets: state.externalSheets,
       shadowRootCount: state.shadowRootCount,

@@ -136,6 +136,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             // Re-apply the saved Fine-Tune stack so selective-colour fixes
             // survive a reload and a domain extrapolation, with zero FOUC.
             fineTuneLayers: resolved.theme.fineTuneLayers || [],
+            paintedPairs: message.paintedPairs || [],
           },
         );
         const coverage = evaluateThemeCoverage(resolved.theme, projected.classifiedTokens);

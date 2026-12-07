@@ -1512,8 +1512,107 @@
     };
   }
 
+  // ---- Painted pair census (measurement only; classified by src/engine/roles.js) ----
+  // For each visible text run, measure the ink actually painted and the surface it
+  // sits on (ancestor backgrounds composited, alpha included). Results are grouped
+  // so the pure role module can score each distinct pair once. Read-only: no
+  // stylesheet is touched and no token is created.
+  const PAIR_MAX_DEPTH = 80;
+  const PAIR_MAX_ENTRIES = 300;
+  const PAIR_SKIP_TAGS = CENSUS_SKIP_TAGS;
+
+  function overRgb(top, under) {
+    const a = top.a;
+    return { r: top.r * a + under.r * (1 - a), g: top.g * a + under.g * (1 - a), b: top.b * a + under.b * (1 - a), a: 1 };
+  }
+
+  function wcagRatio(c1, c2) {
+    const l1 = srgbLuminance(c1);
+    const l2 = srgbLuminance(c2);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  function collectPaintedPairs(options = {}) {
+    const siteMode = options.siteMode || detectSiteMode();
+    const canvas = canvasFallbackColor(siteMode) || (siteMode === 'light' ? { r: 255, g: 255, b: 255, a: 1 } : { r: 18, g: 18, b: 18, a: 1 });
+    const memo = new WeakMap();
+    // Effective surface under `el`: its own opaque/translucent backgrounds composited
+    // over the parent's effective surface. `image` is true if any layer above the
+    // canvas carries a background-image, so the pair is "not guaranteed".
+    const surfaceOf = (el, depth) => {
+      if (!el || el.nodeType !== 1) return { c: canvas, image: false };
+      const hit = memo.get(el);
+      if (hit) return hit;
+      let out;
+      if (depth > PAIR_MAX_DEPTH) {
+        out = { c: canvas, image: false };
+      } else {
+        const parent = el === document.documentElement ? null : el.parentElement;
+        const up = parent ? surfaceOf(parent, depth + 1) : { c: canvas, image: false };
+        const cs = getComputedStyle(el);
+        const own = parseComputedCssColor(cs.backgroundColor);
+        const hasImg = !!cs.backgroundImage && cs.backgroundImage !== 'none';
+        out = { c: own && own.a > 0 ? overRgb(own, up.c) : up.c, image: up.image || hasImg };
+      }
+      memo.set(el, out);
+      return out;
+    };
+
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const all = document.body ? document.body.getElementsByTagName('*') : [];
+    const limit = Math.min(all.length, MAX_CENSUS_ELEMENTS);
+    const groups = new Map();
+    let sampled = 0;
+    for (let i = 0; i < limit; i++) {
+      const el = all[i];
+      if (PAIR_SKIP_TAGS.has(el.tagName)) continue;
+      let hasText = false;
+      for (const node of el.childNodes) {
+        if (node.nodeType === 3 && node.nodeValue.trim()) {
+          hasText = true;
+          break;
+        }
+      }
+      if (!hasText) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      if (rect.bottom < 0 || rect.top > vh || rect.right < 0 || rect.left > vw) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility !== 'visible' || cs.display === 'none' || parseFloat(cs.opacity) === 0) continue;
+      const ink = parseComputedCssColor(cs.color);
+      if (!ink) continue;
+      const surface = surfaceOf(el, 0);
+      const painted = overRgb({ ...ink, a: ink.a }, surface.c);
+      const ratio = wcagRatio(painted, surface.c);
+      const fontPx = Math.round(parseFloat(cs.fontSize) || 16);
+      const fontWeight = parseInt(cs.fontWeight, 10) || 400;
+      const isLink = !!el.closest('a[href]');
+      const role = (el.getAttribute('role') || '').trim().split(/\s+/)[0].toLowerCase();
+      const isControl = el.tagName === 'BUTTON' || el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA' || role === 'button';
+      const inkKey = [Math.round(painted.r), Math.round(painted.g), Math.round(painted.b)].join(',');
+      const bgKey = [Math.round(surface.c.r), Math.round(surface.c.g), Math.round(surface.c.b)].join(',');
+      const key = [el.tagName, role, isLink ? 1 : 0, isControl ? 1 : 0, fontPx, fontWeight, inkKey, bgKey, surface.image ? 1 : 0].join('|');
+      sampled++;
+      const area = Math.min(rect.width, vw) * Math.min(rect.height, vh);
+      let g = groups.get(key);
+      if (!g) {
+        g = {
+          tag: el.tagName, role, isLink, isControl, fontPx, fontWeight,
+          ink: inkKey, bg: bgKey, image: !!surface.image, ratio: Math.round(ratio * 100) / 100, count: 0, area: 0,
+        };
+        groups.set(key, g);
+      }
+      g.count++;
+      g.area += Math.round(area);
+    }
+    const pairs = [...groups.values()].sort((a, b) => b.area - a.area).slice(0, PAIR_MAX_ENTRIES);
+    return { siteMode, scanned: limit, sampled, groups: groups.size, truncated: groups.size > PAIR_MAX_ENTRIES, pairs };
+  }
+
   window.__ChromaScanner = {
     scanPageTokens,
     detectSiteMode,
+    collectPaintedPairs,
   };
 })();

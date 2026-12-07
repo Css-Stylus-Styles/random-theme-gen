@@ -28,7 +28,8 @@
  */
 
 import { clamp, normaliseHue, parseOklch, getContrastRatio, gamutSafeCss, maxSrgbChroma, oklchToRgb } from './color-math.js';
-import { parseAnyColor, serializeTokenColor } from '../shared/color-formats.js';
+import { parseAnyColor, serializeTokenColor, oklchToRgbObj } from '../shared/color-formats.js';
+import { requiredRatio, inkRoleOf } from './roles.js';
 
 const MAX_RATIO = 21;
 const SAMPLE_COUNT = 64;
@@ -148,6 +149,77 @@ export function clampOklchToContrastBand(fgOklch, bgCss, band) {
     return fgOklch;
   }
   return solveOklchInBand(fgOklch, bgCss, band);
+}
+
+// Lightness step used when walking a colour toward a contrast target.
+const PAIR_STEP = 0.01;
+
+/**
+ * Minimal-change solver for one measured (ink, surface) pair.
+ *
+ * 1. Move the ink's lightness alone (hue and chroma kept), toward whichever side
+ *    needs the smaller move, until the ratio reaches `required`.
+ * 2. If the ink cannot get there, move the surface's lightness instead, with the
+ *    ink held at its original value.
+ * 3. If neither works, report `ok: false` with the best ratio found. Nothing is
+ *    silently passed.
+ *
+ * Inputs and outputs are OKLCH objects `{ l, c, h }`. Returns
+ * `{ ink, surface, ratio, moved: 'none' | 'ink' | 'surface' | 'unsolved', ok }`.
+ */
+export function solvePairContrast({ ink, surface, required }) {
+  const norm = (o) => ({ l: clamp(o.l || 0, 0, 1), c: clamp(o.c || 0, 0, 0.37), h: normaliseHue(o.h || 0) });
+  const start = norm(ink);
+  const bg = norm(surface);
+  const css = (o) => gamutSafeCss(o.l, o.c, o.h);
+  const ratioOf = (i, s) => getContrastRatio(css(s), css(i));
+  const r0 = ratioOf(start, bg);
+  if (!(required > 1) || r0 >= required) {
+    return { ink: start, surface: bg, ratio: r0, moved: 'none', ok: true };
+  }
+
+  // Walk `from` in `dir` (+1 lighter, -1 darker) one step at a time; `hits` tests a
+  // candidate. Returns the first candidate that passes, or null at the range edge.
+  const walk = (from, dir, hits) => {
+    for (let l = from.l + dir * PAIR_STEP; l >= 0 && l <= 1; l += dir * PAIR_STEP) {
+      const cand = { ...from, l: Math.round(l * 1000) / 1000 };
+      if (hits(cand)) return cand;
+    }
+    return null;
+  };
+  const shorter = (a, b, from) => {
+    if (!a) return b;
+    if (!b) return a;
+    return Math.abs(a.l - from.l) <= Math.abs(b.l - from.l) ? a : b;
+  };
+
+  // 1. Ink first.
+  const inkHit = shorter(
+    walk(start, 1, (c) => ratioOf(c, bg) >= required),
+    walk(start, -1, (c) => ratioOf(c, bg) >= required),
+    start,
+  );
+  if (inkHit) {
+    return { ink: inkHit, surface: bg, ratio: ratioOf(inkHit, bg), moved: 'ink', ok: true };
+  }
+
+  // 2. Surface, with the ink held at its original lightness.
+  const surfHit = shorter(
+    walk(bg, 1, (s) => ratioOf(start, s) >= required),
+    walk(bg, -1, (s) => ratioOf(start, s) >= required),
+    bg,
+  );
+  if (surfHit) {
+    return { ink: start, surface: surfHit, ratio: ratioOf(start, surfHit), moved: 'surface', ok: true };
+  }
+
+  // 3. Unsolved: report the best the ink can do on its own side, honestly.
+  const bestInk = [start.l, 0, 1].reduce((best, l) => {
+    const cand = { ...start, l };
+    const r = ratioOf(cand, bg);
+    return r > best.ratio ? { ink: cand, ratio: r } : best;
+  }, { ink: start, ratio: r0 });
+  return { ink: bestInk.ink, surface: bg, ratio: bestInk.ratio, moved: 'unsolved', ok: false };
 }
 
 // A fully transparent backdrop is composited over the page class (a dark page
@@ -600,4 +672,113 @@ export function enforceInkTierOrder(theme, { lockedTokens = new Set() } = {}) {
     }
   });
   return out;
+}
+
+/**
+ * Per-element pair floor. The scanner measures real painted (ink, surface) pairs
+ * on the ORIGINAL page (`paintedPairs`). Each failing pair whose ink is a text
+ * token is solved against its projected surface: the ink's lightness moves (hue
+ * and chroma kept) until the projected pair meets its WCAG role target. Surfaces
+ * never move here, locked and manually overridden tokens are never touched, and
+ * image-backed pairs are counted but not guaranteed. Unsolvable pairs are reported.
+ *
+ * Returns `{ siteTokens, report }`, where `report.remaining` counts pairs that still
+ * fail after the pass, measured on the projected values.
+ */
+export function enforcePairFloors(siteTokens, classifiedTokens, scannedTokens, paintedPairs, {
+  lockedKeys = new Set(),
+  manualOverrides = {},
+} = {}) {
+  const report = { checked: 0, fixed: 0, unsolved: 0, unmapped: 0, imageBacked: 0, remaining: 0 };
+  if (!siteTokens || !Array.isArray(paintedPairs) || !paintedPairs.length) return { siteTokens, report };
+
+  const locked = lockedKeys instanceof Set ? lockedKeys : new Set(Array.isArray(lockedKeys) ? lockedKeys : []);
+  const classifiedByKey = new Map((classifiedTokens || []).map((t) => [t.key, t]));
+  const opaque = (css) => {
+    const ok = parseAnyColor(css);
+    return ok && (ok.a == null || ok.a >= 0.999) ? ok : null;
+  };
+  const rgbKeyOf = (ok) => {
+    const c = oklchToRgbObj(ok.l, ok.c, ok.h, 1);
+    return `${c.r},${c.g},${c.b}`;
+  };
+
+  // Painted RGB -> token keys whose ORIGINAL colour is exactly that RGB.
+  const keysByRgb = new Map();
+  for (const s of scannedTokens || []) {
+    if (!s || !s.key || !(s.key in siteTokens)) continue;
+    const ok = opaque(s.computedValue || s.rawValue);
+    if (!ok) continue;
+    const k = rgbKeyOf(ok);
+    if (!keysByRgb.has(k)) keysByRgb.set(k, []);
+    keysByRgb.get(k).push(s.key);
+  }
+
+  const isInkCandidate = (key) => {
+    const tok = classifiedByKey.get(key);
+    if (!tok || locked.has(key) || key in manualOverrides) return false;
+    if (isSurfaceProtectedToken(tok)) return false;
+    // A measured pair already proves this colour is painted as ink; the category
+    // (Text, or a body/link token by key or binding) is what makes it safe to move.
+    return tok.category === 'Text' || isBodyTextToken(tok) || isInlineLinkToken(tok);
+  };
+  const surfaceKeyFor = (rgb) => {
+    const keys = (keysByRgb.get(rgb) || []).filter((k) => k in siteTokens);
+    const cls = (k) => classifiedByKey.get(k)?.category === 'Surfaces' ? 0 : 1;
+    return keys.sort((a, b) => cls(a) - cls(b))[0] || null;
+  };
+
+  const out = { ...siteTokens };
+  const pairs = paintedPairs
+    .filter((p) => p && p.ink && p.bg)
+    .sort((a, b) => (a.ratio ?? 0) - (b.ratio ?? 0));
+  const mapped = [];
+
+  for (const p of pairs) {
+    if (p.image) { report.imageBacked++; continue; }
+    const role = inkRoleOf({ tag: p.tag, role: p.role, isLink: p.isLink, isControl: p.isControl });
+    const required = requiredRatio(role, { fontPx: p.fontPx, fontWeight: p.fontWeight });
+    const bgKey = surfaceKeyFor(p.bg);
+    const inkAll = (keysByRgb.get(p.ink) || []).filter((k) => k !== bgKey);
+    const inkKeys = inkAll.filter(isInkCandidate);
+    const surface = bgKey ? opaque(out[bgKey]) : null;
+    report.checked++;
+    if (!surface || !inkAll.length) { report.unmapped++; continue; }
+    if (!inkKeys.length) {
+      // The ink exists but none of its tokens may move (locked, overridden, or unsafe).
+      report.unsolved++;
+      mapped.push({ required, bgKey, inkKey: inkAll[0] });
+      continue;
+    }
+    const m = { required, bgKey, inkKey: inkKeys[0] };
+    mapped.push(m);
+
+    let solved = false;
+    for (const key of inkKeys) {
+      const ink = opaque(out[key]);
+      if (!ink) continue;
+      const res = solvePairContrast({ ink, surface, required });
+      if (res.moved === 'none') { m.inkKey = key; solved = true; break; }
+      if (res.moved === 'ink' && res.ok) {
+        const tok = classifiedByKey.get(key);
+        out[key] = serializeTokenColor(res.ink, tok?.formatKind || 'color', tok?.rawValue);
+        report.fixed++;
+        m.inkKey = key;
+        solved = true;
+        break;
+      }
+    }
+    if (!solved) report.unsolved++;
+  }
+
+  // Final, honest tally on the projected values (a later pair can move an ink an
+  // earlier pair already fixed, so the first count is not enough).
+  for (const m of mapped) {
+    const ink = opaque(out[m.inkKey]);
+    const surface = opaque(out[m.bgKey]);
+    if (!ink || !surface) continue;
+    const ratio = getContrastRatio(gamutSafeCss(surface.l, surface.c, surface.h), gamutSafeCss(ink.l, ink.c, ink.h));
+    if (ratio + 1e-9 < m.required) report.remaining++;
+  }
+  return { siteTokens: out, report };
 }

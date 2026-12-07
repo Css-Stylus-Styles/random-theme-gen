@@ -37,6 +37,7 @@ import {
   isSurfaceProtectedToken,
   isInlineLinkToken,
   isBodyTextToken,
+  enforcePairFloors,
 } from '../engine/contrast-harmony.js';
 import { maxSrgbChroma, getContrastRatio } from '../engine/color-math.js';
 import { applyFineTuneLayers } from '../engine/fine-tune.js';
@@ -330,6 +331,7 @@ export function projectThemeToSite(engineTokens, scannedTokens, siteMode = 'dark
   // the projected page surface. Runs BEFORE Fine-Tune so user Fine-Tune sliders
   // always win (Fine-Tune is the final pass below).
   const contrastFloor = options.contrastFloor != null ? options.contrastFloor : 4.5;
+  let pairFloorReport = null;
   const shuffleMode = options.shuffleMode || 'full';
   if (contrastFloor > 0) {
     siteTokens = harmonizeSiteReadingContrast(siteTokens, classified, engineTokens, {
@@ -350,6 +352,16 @@ export function projectThemeToSite(engineTokens, scannedTokens, siteMode = 'dark
       minFloor: contrastFloor,
       mode: shuffleMode === 'pastel' ? 'pastel' : 'full',
     });
+    // 7b. Per-element pair floor: each MEASURED painted pair on the page (not just
+    // the one shared surface above) is checked against its projected surface.
+    if (Array.isArray(options.paintedPairs) && options.paintedPairs.length) {
+      const pf = enforcePairFloors(siteTokens, classified, scannedTokens || classified, options.paintedPairs, {
+        lockedKeys: lockedSet,
+        manualOverrides: manual,
+      });
+      siteTokens = pf.siteTokens;
+      pairFloorReport = pf.report;
+    }
   }
 
   // 7. Selective Fine-Tune adjustment layers are the FINAL pass: a layer sees
@@ -362,6 +374,7 @@ export function projectThemeToSite(engineTokens, scannedTokens, siteMode = 'dark
     // stack over this, so a drag never re-projects the whole theme.
     baseSiteTokens: tuned.baseSiteTokens,
     fineTuneStatsByLayer: tuned.matchStatsByLayer,
+    pairFloor: pairFloorReport,
     classifiedTokens: classified,
     selectors,
     bindings,

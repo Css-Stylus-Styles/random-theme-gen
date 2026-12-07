@@ -164,6 +164,7 @@ async function applyEngineTokensToTab(nextEngineTokens, isLiveDraft = true) {
 
   const projected = projectThemeToSite(currentEngineTokens, tabState.tokens || [], mode, siteMeta, {
     contrastFloor: shuffleMode === 'creative' ? 3 : 4.5,
+    paintedPairs: tabState.paintedPairs || [],
     shuffleMode,
   });
   await chrome.tabs

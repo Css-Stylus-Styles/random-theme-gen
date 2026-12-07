@@ -158,9 +158,11 @@ export function hueArcSpan(start, end) {
 
 /** The span a mask actually selects, honouring `allHues` for a zero-width arc. */
 export function effectiveHueSpan(mask) {
+  // `allHues` is an explicit user choice ("All" preset / full-span slider), so it
+  // wins over any leftover arc endpoints instead of being silently ignored.
+  if (mask && mask.allHues) return 360;
   const span = hueArcSpan(mask && mask.hueStart, mask && mask.hueEnd);
-  if (span > 0) return span;
-  return mask && mask.allHues ? 360 : 4;
+  return span > 0 ? span : 4;
 }
 
 /**

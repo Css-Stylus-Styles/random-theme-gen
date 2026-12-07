@@ -430,6 +430,7 @@ export function buildBindingPayload(classifiedTokens, siteTokens) {
         selector,
         property: String(b.property).toLowerCase(),
         tokenKey: tok.key,
+        weak: b.weak === true,
         at: Array.isArray(b.at) ? b.at.filter((a) => typeof a === 'string' && a) : [],
       });
     }

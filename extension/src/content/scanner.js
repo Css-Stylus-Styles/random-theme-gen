@@ -631,7 +631,7 @@
    * variables, images, gradients or multi-part shorthands are rejected here so the
    * CSS never has to be second-guessed at injection time.
    */
-  function recordHardcoded(hardcoded, selector, prop, rawValue, atStack) {
+  function recordHardcoded(hardcoded, selector, prop, rawValue, atStack, opts) {
     if (!hardcoded) return;
     const longhand = normalizeColorProperty(prop);
     if (!longhand) return;
@@ -655,7 +655,11 @@
     for (const b of entry.binds) {
       if (b.selector === selector && b.property === longhand && b.at.join(' ') === atKey) return;
     }
-    entry.binds.push({ selector, property: longhand, at });
+    const bind = { selector, property: longhand, at };
+    // Weak bindings mirror a presentational hint: they must beat the hint but
+    // lose to the site's own author CSS, exactly like the hint itself would.
+    if (opts && opts.weak) bind.weak = true;
+    entry.binds.push(bind);
   }
 
   // Active baseline roles. Each is only registered when the page genuinely paints
@@ -982,6 +986,32 @@
         });
       }
 
+      // ---- Pass B0: HTML presentational background attributes ----
+      // Legacy table layouts paint surfaces with the HTML `bgcolor` attribute
+      // instead of a CSS declaration. Without this pass those elements are
+      // invisible to the classifier and keep their original colour forever
+      // (e.g. a page background table that stays beige while everything else
+      // themes). Attribute selectors keep the fix generic: no per-site
+      // selectors, one binding per distinct declared value, and the value
+      // flows through the exact same synthesized-token path as a CSS
+      // `background-color` declaration.
+      if (hardcoded.size < MAX_HARDCODED_VALUES) {
+        const bgAttrEls = document.querySelectorAll('[bgcolor]');
+        for (let i = 0; i < bgAttrEls.length && i < 800; i++) {
+          const el = bgAttrEls[i];
+          const raw = el.getAttribute('bgcolor');
+          if (!raw) continue;
+          const tag = (el.tagName || '').toLowerCase();
+          if (!tag) continue;
+          const escaped = raw.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          // Legacy markup often omits the '#'. The CSS probe would reject the
+          // bare form, so normalise it for parsing while the selector keeps the
+          // literal attribute value (attribute matching is a string match).
+          const probeValue = /^[0-9a-fA-F]{3,8}$/.test(raw) ? '#' + raw.toLowerCase() : raw;
+          recordHardcoded(hardcoded, tag + '[bgcolor="' + escaped + '"]', 'background-color', probeValue, [], { weak: true });
+        }
+      }
+
       // ---- Pass B: hardcoded stylesheet colours -> synthesized `--ntb-*` tokens ----
       // One probe per *unique* declaration value, then every declaring selector
       // becomes a binding on the token for that (role bucket + colour) pair.
@@ -1040,7 +1070,7 @@
             tok.selectors.push(bind.selector);
           }
           if (tok.bindings.length < MAX_BINDINGS_PER_TOKEN && totalBindings < MAX_TOTAL_BINDINGS) {
-            tok.bindings.push({ selector: bind.selector, property: bind.property, at: bind.at });
+            tok.bindings.push({ selector: bind.selector, property: bind.property, at: bind.at, weak: bind.weak === true });
             totalBindings += 1;
           }
         }

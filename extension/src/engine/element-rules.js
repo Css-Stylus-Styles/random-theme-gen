@@ -234,8 +234,11 @@ export function buildElementRulesCss(elementRules = {}, scope = 'doc') {
     const propLines = [];
     for (const [prop, val] of Object.entries(rule.values)) {
       if (!val || typeof val !== 'string') continue;
+      // Strip declaration-breaking characters, as the token path does.
+      const cleanVal = val.replace(/[;{}]/g, '').trim();
+      if (!cleanVal) continue;
       const varName = elementVarName(id, prop);
-      varDecls.push(`  ${varName}: ${val} !important;`);
+      varDecls.push(`  ${varName}: ${cleanVal} !important;`);
       propLines.push(`  ${prop}: var(${varName}) !important;`);
     }
     if (!propLines.length) continue;

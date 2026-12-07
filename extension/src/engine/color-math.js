@@ -223,6 +223,8 @@ export function generateHarmonies(baseHue, type, spread = 30) {
       return [mod(baseHue + 180 - spread), mod(baseHue + 180 + spread)];
     case 'triadic':
       return [mod(baseHue + 120), mod(baseHue + 240)];
+    case 'tetradic':
+      return [mod(baseHue + spread), mod(baseHue + 180), mod(baseHue + 180 + spread)];
     default:
       return [];
   }

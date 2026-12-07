@@ -409,9 +409,14 @@
       const dedupe = rawSel + '|' + prop + '|' + atKey;
       if (seen.has(dedupe)) continue;
       seen.add(dedupe);
-      const sel = boostSelector(rawSel);
+      // Weak bindings stand in for a presentational hint: they must beat the
+      // hint (specificity 0) but lose to the site's own author CSS and to our
+      // strong bindings, so no `:not(#_#_)` boost and no `!important` here.
+      const weak = b.weak === true;
+      const sel = weak ? rawSel : boostSelector(rawSel);
       if (!sel) continue;
-      rules.push(wrapAtRules(`${sel} { ${prop}: var(${tokenKey}) !important; }`, b.at));
+      const important = weak ? '' : ' !important';
+      rules.push(wrapAtRules(`${sel} { ${prop}: var(${tokenKey})${important}; }`, b.at));
     }
     return rules.join('\n');
   }
@@ -509,16 +514,13 @@
     return el;
   }
 
+  // Full serialisation of every field buildBindingsCss reads. A lossy digest
+  // (count/length/ends) let different binding lists collide and skipped the
+  // rewrite, leaving the page with stale selectors.
   function bindingsSignature(list) {
-    let sum = list.length;
-    for (let i = 0; i < list.length; i++) {
-      const b = list[i];
-      if (!b) continue;
-      sum += String(b.selector || '').length + String(b.property || '').length + String(b.tokenKey || '').length;
-    }
-    const first = list[0] ? list[0].tokenKey : '';
-    const last = list[list.length - 1] ? list[list.length - 1].tokenKey : '';
-    return `${sum}|${first}|${last}`;
+    return JSON.stringify(list.map((b) => (b
+      ? [b.selector, b.property, b.tokenKey, b.weak === true, b.at]
+      : null)));
   }
 
   function applyBindingSheet(bindings) {

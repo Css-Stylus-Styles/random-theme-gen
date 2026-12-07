@@ -31,7 +31,7 @@ import {
   randomInRange,
 } from './color-math.js';
 
-export const HARMONIES = ['monochromatic', 'analogous', 'complementary', 'split-complementary', 'triadic'];
+export const HARMONIES = ['monochromatic', 'analogous', 'complementary', 'split-complementary', 'triadic', 'tetradic'];
 
 export const RANDOMIZE_PARAMS = [
   { key: 'hue', label: 'Base hue' },
@@ -182,7 +182,8 @@ export function generateCohesiveTheme(seed) {
       const lim = maxSrgbChroma(l, h);
       return clamp(Math.min(lim * ratio, cap), 0, 0.4);
     };
-    const tone = seed.pastelTone === 'dark' || mode === 'dark' ? 'dark' : 'light';
+    // An explicit light/dark pastel tone wins; `mix` (or none) follows the seed's mode.
+    const tone = seed.pastelTone === 'light' || seed.pastelTone === 'dark' ? seed.pastelTone : mode;
     const boost = pastelHueLightnessBoost(accentHue);
     const accentRatio = clamp(
       seed.pastelAccentRatio != null ? seed.pastelAccentRatio : tone === 'dark' ? 0.72 : 0.78,
@@ -594,9 +595,11 @@ export function buildModeSeed(shuffleMode, baseParams, options = {}) {
 
   if (shuffleMode === 'pastel') {
     const recipe = PASTEL_RECIPES[Math.floor(Math.random() * PASTEL_RECIPES.length)];
-    // Enforce strict Light/Dark separation when attached to a live website,
-    // otherwise respect pastelTone (light | dark | mix)
-    const tone = effectiveSiteMode
+    // The explicit tone chip (light | dark | mix) is the user's choice and wins
+    // over the page's own mode: a Light Pastel on a dark site must stay light.
+    // siteMode only supplies the default when no explicit tone is given.
+    const explicitTone = pastelTone === 'light' || pastelTone === 'dark' || pastelTone === 'mix';
+    const tone = !explicitTone && effectiveSiteMode
       ? effectiveSiteMode
       : pastelTone === 'mix'
         ? Math.random() < 0.65

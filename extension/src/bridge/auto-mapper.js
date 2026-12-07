@@ -33,28 +33,74 @@ export const CORE_CATEGORIES = Object.freeze([
 
 export const ALL_DEFAULT_CATEGORIES = Object.freeze([...CORE_CATEGORIES, 'Uncategorized']);
 
+// Name evidence is matched per segment (`--bg-primary` -> [bg, primary]) so that
+// substrings never leak across words (`tab` in `table`, `ink` in `link`, `line`
+// in `inline`, `bg` inside `--icon-bg`). A segment that names a surface, text,
+// border, accent or status role outweighs a bare action word such as `primary`.
+const SEGMENT_RULES = [
+  ['Status', /^(success|valid|positive|ok|passed|online|green|warn|warning|caution|pending|amber|yellow|orange|danger|error|err|fail|failed|critical|invalid|alert|destructive|red|negative)$/],
+  ['Borders', /^(border|borders|divider|separator|hairline|stroke|outline|ring|rule|line|underline)$/],
+  ['Text', /^(text|txt|fg|foreground|ink|font|title|heading|label|muted|subtle|placeholder|caption|icon|glyph|copy|on)$/],
+  ['Surfaces', /^(bg|background|backgrounds|surface|surfaces|canvas|base|card|panel|modal|dialog|popover|menu|sheet|header|nav|sidebar|footer|well|elevated|elevation|layer|overlay|backdrop|scrim|wash|hover|page|paper|container)$/],
+  ['Actions', /^(btn|button|buttons|cta|action|actions|control|controls|interactive|chip|pill|tab|switch|toggle|ghost|neutral)$/],
+  ['Accent', /^(accent|brand|highlight|marker|badge|link|anchor|focus|tint|promo|selection)$/],
+];
+// Action words that are common in both Actions and Text/Surface names. They only
+// count toward Actions when nothing more specific is present.
+const SOFT_ACTION = /^(primary|secondary)$/;
+
 const RE_STATUS_SUCCESS = /(success|valid|positive|ok\b|passed|online|green)/i;
 const RE_STATUS_WARNING = /(warn|warning|caution|pending|amber|yellow|orange)/i;
 const RE_STATUS_DANGER = /(danger|error|err\b|fail|critical|invalid|alert|destructive|red)/i;
-const RE_BORDER = /(border|divider|separator|hairline|stroke|outline|ring|rule|line)/i;
-const RE_ACTION = /(btn|button|cta|action|primary|secondary|control|interactive|chip|pill|tab|switch|toggle)/i;
-const RE_ACCENT = /(accent|brand|highlight|marker|badge|link|anchor|focus|tint|promo|selection)/i;
-const RE_TEXT = /(text|ink|fg|foreground|font|title|heading|label|muted|subtle|placeholder|caption|icon|glyph|copy)/i;
-const RE_SURFACE = /(bg|background|surface|canvas|base|card|panel|modal|dialog|popover|menu|sheet|header|nav|sidebar|footer|well|elevat|layer|overlay|backdrop|scrim|wash|hover)/i;
 
-function classifyUsage(usedOn = []) {
-  const counts = { Surfaces: 0, Text: 0, Borders: 0, Actions: 0, Accent: 0 };
-  for (const prop of usedOn) {
-    const p = String(prop || '').toLowerCase();
+const CATEGORY_PRIORITY = ['Status', 'Borders', 'Text', 'Surfaces', 'Actions', 'Accent'];
+
+function segmentsOf(name) {
+  return String(name)
+    .replace(/^--/, '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter(Boolean);
+}
+
+function nameScores(name) {
+  const scores = { Surfaces: 0, Text: 0, Actions: 0, Borders: 0, Accent: 0, Status: 0 };
+  const segs = segmentsOf(name);
+  for (const seg of segs) {
+    for (const [category, re] of SEGMENT_RULES) {
+      // Status words are explicit semantics (`--status-ok-text` is a status, not text).
+      if (re.test(seg)) scores[category] += category === 'Status' ? 8 : 3;
+    }
+    if (SOFT_ACTION.test(seg)) scores.Actions += 1;
+  }
+  // Control content (`--btn-primary-text`, `--chip-fg`) belongs to the control, so
+  // the text word inside an action name is an Actions signal, not a Text signal.
+  const hasStrongAction = segs.some((seg) => SEGMENT_RULES[4][1].test(seg));
+  if (hasStrongAction && segs.some((seg) => SEGMENT_RULES[2][1].test(seg))) scores.Actions += 5;
+  return scores;
+}
+
+// CSS usage is ground truth for what a variable paints. A var used for exactly one
+// kind of property is strong evidence (weight 4); mixed usage is ambiguous and adds
+// nothing, so the name decides.
+function usageScores(usedOn = []) {
+  const scores = { Surfaces: 0, Text: 0, Borders: 0, Actions: 0, Accent: 0, Status: 0 };
+  const kinds = new Set();
+  for (const raw of usedOn) {
+    const p = String(raw || '').toLowerCase();
     if (p.startsWith('border') || p.startsWith('outline') || p === 'column-rule-color' || p === 'stroke') {
-      counts.Borders += 2;
-    } else if (p === 'color' || p === 'caret-color' || p === 'text-decoration-color') {
-      counts.Text += 2;
-    } else if (p.startsWith('background') || p === 'fill') {
-      counts.Surfaces += 1;
+      kinds.add('Borders');
+    } else if (p === 'accent-color') {
+      kinds.add('Accent');
+    } else if (p === 'color' || p === 'caret-color' || p === 'text-decoration-color' || p === 'text-shadow' || p === 'fill') {
+      kinds.add('Text');
+    } else if (p.startsWith('background') || p === 'scrollbar-color') {
+      kinds.add('Surfaces');
     }
   }
-  return counts;
+  if (kinds.size === 1) scores[[...kinds][0]] += 4;
+  return scores;
 }
 
 function defaultRoleForCategory(category, ok, siteMode, name) {
@@ -123,7 +169,6 @@ export function classifySiteToken(token, siteMode = 'dark', siteMeta = null) {
   const userCategory = siteMeta && siteMeta.categories ? siteMeta.categories[key] : null;
   const userPin = siteMeta && siteMeta.pins ? siteMeta.pins[key] : null;
   const ok = token.originalOklch || { l: 0.5, c: 0, h: 0, a: 1 };
-  const low = key.toLowerCase();
 
   let autoCategory = 'Uncategorized';
   // Synthesized tokens (hardcoded CSS colors, browser/HTML defaults) declare their
@@ -134,28 +179,15 @@ export function classifySiteToken(token, siteMode = 'dark', siteMeta = null) {
       : null;
   if (virtualCategory) {
     autoCategory = virtualCategory;
-  } else if (RE_STATUS_SUCCESS.test(low) || RE_STATUS_WARNING.test(low) || RE_STATUS_DANGER.test(low)) {
-    autoCategory = 'Status';
-  } else if (RE_BORDER.test(low)) {
-    autoCategory = 'Borders';
-  } else if (RE_TEXT.test(low)) {
-    autoCategory = 'Text';
-  } else if (RE_ACTION.test(low)) {
-    autoCategory = 'Actions';
-  } else if (RE_ACCENT.test(low)) {
-    autoCategory = 'Accent';
-  } else if (RE_SURFACE.test(low)) {
-    autoCategory = 'Surfaces';
   } else {
-    const usage = classifyUsage(token.usedOn);
-    if (usage.Borders >= 2 && usage.Borders > usage.Text) {
-      autoCategory = 'Borders';
-    } else if (usage.Text >= 2 && usage.Text > usage.Surfaces) {
-      autoCategory = 'Text';
+    const scores = nameScores(key);
+    const use = usageScores(token.usedOn);
+    for (const cat of Object.keys(scores)) scores[cat] += use[cat] || 0;
+    const best = Math.max(...Object.values(scores));
+    if (best > 0) {
+      autoCategory = CATEGORY_PRIORITY.find((cat) => scores[cat] === best) || 'Uncategorized';
     } else if (ok.c >= 0.08) {
-      autoCategory = usage.Text > 0 ? 'Accent' : 'Actions';
-    } else if (usage.Surfaces > 0) {
-      autoCategory = 'Surfaces';
+      autoCategory = 'Accent';
     } else if (ok.a < 0.85) {
       autoCategory = 'Surfaces';
     } else if (siteMode === 'light') {

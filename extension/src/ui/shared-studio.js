@@ -1570,7 +1570,8 @@ export function initStudio(config = {}) {
   // ---- Generator & GenUX ----
   function renderGenerator() {
     const p = state.paletteParams;
-    const colors = generateAdvancedPalette(p);
+    // Preview the same mode-constrained seed that Generate/Apply will use.
+    const colors = generateAdvancedPalette(generatorSeedForMode(p));
     const pal = $('gen-palette');
     if (pal) {
       pal.innerHTML = colors.map((c, i) => `<div data-index="${i}" style="background:${c}" title="${c}"></div>`).join('');
@@ -1658,13 +1659,42 @@ export function initStudio(config = {}) {
     if (summary) summary.textContent = `${pass}/${colors.length} steps AA on App Background`;
   }
 
+  // Deterministic seed for the Generate/Apply/Live path: the sliders are the
+  // source of truth and the selected Shuffler mode (Full/Pastel/Rich/Creative)
+  // only adds that mode's constraints. Unlike shuffles, nothing is randomised.
+  function generatorSeedForMode(params) {
+    const mode = state.shuffleMode || 'full';
+    if (mode === 'pastel') {
+      const tone = ['light', 'dark'].includes(state.pastelTone) ? state.pastelTone : params.mode;
+      return {
+        ...params,
+        pastel: true,
+        pastelTone: state.pastelTone,
+        mode: tone,
+        pastelTextStyle: 'accent',
+        pastelTextShift: 155,
+        pastelTextRatio: 0.8,
+        lift: 0.02,
+        gain: 0.99,
+        gamma: 1,
+      };
+    }
+    if (mode === 'rich') {
+      return { ...params, accentChromaRange: [0.15, 0.22], chroma: clamp(params.chroma, 0.15, 0.22) };
+    }
+    if (mode === 'creative') {
+      return { ...params, creative: true, creativeRules: { ...(state.creativeRules || {}) } };
+    }
+    return params;
+  }
+
   function paletteToTheme() {
     // No siteMode override here: the selected Dark/Light generator tone is what
     // gets generated, then projected onto the site semantically by the
     // projector (so a dark palette on a light page still maps background to
     // `--app-bg` and ink to `--text-primary`).
-    const params = currentGeneratorParams();
-    const generated = generateCohesiveTheme(params);
+    const seed = generatorSeedForMode(currentGeneratorParams());
+    const generated = seed.creative === true ? generateCreativeTheme(seed) : generateCohesiveTheme(seed);
     const next = { ...themeObject() };
     TOKENS.forEach((t) => {
       if (!state.lockedTokens.has(t.key)) next[t.key] = generated[t.key];
@@ -4059,8 +4089,8 @@ export function initStudio(config = {}) {
       schedulePersistPrefs();
     });
 
-    $('gen-generate')?.addEventListener('click', generateTheme);
-    $('gen-random')?.addEventListener('click', randomizeAndApply);
+    $('gen-generate')?.addEventListener('click', () => generateTheme());
+    $('gen-random')?.addEventListener('click', () => randomizeAndApply());
     $('gen-apply')?.addEventListener('click', () =>
       applyMany(paletteToTheme(), true, {
         protectLocked: true,
@@ -4135,6 +4165,7 @@ export function initStudio(config = {}) {
           c.setAttribute('aria-pressed', String(on));
         });
         syncCreativePanelUI();
+        renderGenerator();
         if ($('sh-mode-help')) $('sh-mode-help').textContent = MODE_HELP[state.shuffleMode] || MODE_HELP.full;
         schedulePersistPrefs();
       }),

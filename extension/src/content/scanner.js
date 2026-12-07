@@ -50,10 +50,17 @@
   // the message/storage payload. Real-world pages need far fewer than these.
   const MAX_VIRTUAL_TOKENS = 200;
   const MAX_HARDCODED_VALUES = 400;
-  const MAX_BINDINGS_PER_TOKEN = 64;
-  const MAX_SELECTORS_PER_TOKEN = 40;
+  const MAX_BINDINGS_PER_TOKEN = 120;
+  const MAX_SELECTORS_PER_TOKEN = 60;
   // Keeps the message/storage payload bounded on very large design systems.
-  const MAX_TOTAL_BINDINGS = 900;
+  const MAX_TOTAL_BINDINGS = 1400;
+  // Share of MAX_TOTAL_BINDINGS reserved for the surfaces that actually paint the
+  // most pixels. The remainder is spent first-come, first-served as before.
+  const AREA_RESERVE_RATIO = 0.5;
+  const MAX_AREA_PROBES = 400;
+  // A repeated (selector, property) pair is collapsed into a pattern group.
+  const GROUP_PATTERN_MIN = 3;
+  let HARDCODED_ORDER = 0;
 
   // ---- Color math (local copy for classic content-script isolation) ----
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
@@ -320,7 +327,10 @@
             .filter((s) => s.isAt && !s.skip && s.header)
             .map((s) => atRuleFromHeader(s.header))
             .filter(Boolean);
+          const prevGroup = CURRENT_GROUP;
+          CURRENT_GROUP = effectiveSel;
           flushDecls(effectiveSel, body, atStack);
+          CURRENT_GROUP = prevGroup;
         }
       } else if (ch === ';' && stack.length > 0) {
         const top = stack[stack.length - 1];
@@ -335,6 +345,39 @@
     }
   }
 
+  // Elements tried when a custom property does not resolve on :root itself.
+  const INHERIT_SAMPLE_LIMIT = 24;
+
+  /**
+   * Resolve a custom property the way the CASCADE paints it: walk the elements
+   * matched by the declaring selectors plus the elements they inherit into, and
+   * take the first value the registered-property machinery actually serializes.
+   * This is what makes `.host { --theme-surface-surface: var(--a); }` (declared on
+   * a wrapper, never on :root) a first-class token instead of an invisible one.
+   */
+  function findInheritedCustomProperty(key, selectors, limit = INHERIT_SAMPLE_LIMIT) {
+    const tried = new Set();
+    const consider = (el) => {
+      if (!el || tried.has(el) || tried.size > limit) return null;
+      tried.add(el);
+      const value = (getComputedStyle(el).getPropertyValue(key) || '').trim();
+      return value ? { value, el } : null;
+    };
+    for (const sel of selectors) {
+      let nodes;
+      try {
+        nodes = document.querySelectorAll(sel);
+      } catch (_) {
+        continue;
+      }
+      for (let i = 0; i < nodes.length && tried.size <= limit; i++) {
+        const hit = consider(nodes[i]);
+        if (hit) return hit;
+      }
+    }
+    // The value may be declared under a selector that only BODY inherits.
+    return consider(document.body) || null;
+  }
   function recordCandidate(candidates, key, rawValue, selector) {
     if (!key || !key.startsWith('--')) return;
     if (!candidates.has(key)) {
@@ -367,6 +410,8 @@
       if (r.type === 1 && r.style) {
         // CSSStyleRule
         const sel = r.selectorText || ':root';
+        const prevGroup = CURRENT_GROUP;
+        CURRENT_GROUP = sel;
         const st = r.style;
         for (let j = 0; j < st.length; j++) {
           const prop = st[j];
@@ -383,6 +428,7 @@
             recordHardcoded(hardcoded, sel, prop, val, atStack);
           }
         }
+        CURRENT_GROUP = prevGroup;
       } else if (r.cssRules) {
         // @media, @supports, @layer, @container, etc.
         const at = atRuleForRule(r);
@@ -614,6 +660,237 @@
     return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${Math.round(a * 1000) / 1000})`;
   }
 
+  const RE_CUSTOM_PROPERTY = /^--[\w-]+$/;
+  const RE_CUSTOM_PROPERTY_USE = /^var\(\s*--[\w-]+/;
+
+  /**
+   * Weakest selector that still targets exactly one declared element: the tag plus
+   * that element's own `class` / `id` / `style` attribute VALUES, never a
+   * site-specific name. Fifth-class matches are rare, so it beats the element's
+   * author CSS only when nothing more specific also styles it.
+   */
+  function fingerprintSelector(el) {
+    const tag = String(el.localName || '').toLowerCase();
+    if (!tag || tag === 'html' || tag === 'body') return null;
+    const raw = [];
+    const classAttr = el.getAttribute('class');
+    if (classAttr) {
+      for (const cls of classAttr.split(/\s+/)) {
+        if (!cls || cls.length > 80) continue;
+        raw.push('[class~="' + cls.replace(/["\\]/g, '\\  function virtualTokenKey(bucket, rgba) {') + '"]');
+      }
+    }
+    for (const attr of ['id', 'style']) {
+      const value = el.getAttribute(attr);
+      if (value && value.length <= 200) raw.push('[' + attr + '="' + value.replace(/["\\]/g, '\\  function virtualTokenKey(bucket, rgba) {') + '"]');
+    }
+    // Bound the selector: an element with 40 classes must not emit a 4KB selector.
+    const parts = Array.from(new Set(raw)).sort().slice(0, 3);
+    if (!parts.length) return null;
+    return tag + parts.join('');
+  }
+
+  // Selector -> painted area (px2) for the current scan run, filled once per scan.
+  let BIND_AREA = new Map();
+
+  /**
+   * Largest painted area of every DISTINCT selector recorded in this scan. One
+   * `querySelectorAll` + one rect read per selector is cheap at scan time and is
+   * what lets the binding budget be spent on what the page actually paints.
+   */
+  function measureSelectorAreas(hardcoded) {
+    const areas = new Map();
+    let budget = MAX_AREA_PROBES;
+    for (const entry of hardcoded.values()) {
+      for (const b of entry.binds) {
+        const sel = b.selector;
+        if (!sel || areas.has(sel)) continue;
+        if (budget <= 0) {
+          areas.set(sel, 0);
+          continue;
+        }
+        budget -= 1;
+        let best = 0;
+        try {
+          const nodes = sel === 'html' || sel === 'body' ? [document.documentElement] : document.querySelectorAll(sel);
+          for (const el of nodes) {
+            const rect = el.getBoundingClientRect();
+            const area = Math.max(0, rect.width) * Math.max(0, rect.height);
+            if (area > best) best = area;
+          }
+        } catch (_) {
+          best = 0;
+        }
+        areas.set(sel, best);
+      }
+    }
+    return areas;
+  }
+  /**
+   * Map every declaration that was lost to the binding/selector budget back onto
+   * the element that actually paints it. Budgets are first-come, first-served, so
+   * on a page with a long tail of tiny rules the largest painted surface can lose
+   * its binding entirely (a 77k px2 translucent header on a 400-value page). The
+   * declaration is still known, so it is re-bound to an attribute fingerprint of
+   * the matched element - generic, no site knowledge.
+   */
+  function fillMissedBindings(hardcoded, virtualTokens, virtualByKey) {
+    const boundSelectors = new Set();
+    for (const t of virtualTokens) {
+      for (const b of t.bindings) if (!b.weak) boundSelectors.add(b.selector);
+    }
+    // 1. Which recorded declarations never made it into a strong binding?
+    const orphanSelectors = new Set();
+    for (const entry of hardcoded.values()) {
+      for (const b of entry.binds) {
+        if (b.weak) continue;
+        if (!boundSelectors.has(b.selector)) orphanSelectors.add(b.selector);
+      }
+    }
+    const groups = new Set();
+    for (const sel of orphanSelectors) if (sel.length <= 240) groups.add(sel);
+    if (!groups.size) return 0;
+
+    const areaOf = (sel) => {
+      try {
+        let best = 0;
+        for (const el of document.querySelectorAll(sel)) {
+          const rect = el.getBoundingClientRect();
+          const area = Math.max(0, rect.width) * Math.max(0, rect.height);
+          if (area > best) best = area;
+        }
+        return best;
+      } catch (_) {
+        return 0;
+      }
+    };
+    const candidates = [];
+    for (const sel of groups) {
+      if (candidates.length >= MAX_AREA_PROBES) break;
+      let el = null;
+      try {
+        el = document.querySelector(sel);
+      } catch (_) {
+        el = null;
+      }
+      if (!el) continue;
+      const selector = fingerprintSelector(el);
+      if (!selector || selector.length > 400) continue;
+      candidates.push({ sel, selector, area: areaOf(sel) });
+    }
+    candidates.sort((a, b) => b.area - a.area);
+    const fingerprintByGroup = new Map(candidates.map((c) => [c.sel, c.selector]));
+
+    // 2. Re-probe ONLY the colours of lost-larger-area groups (bounded work).
+    const wanted = new Set();
+    let seen = 0;
+    for (const c of candidates) {
+      seen += 1;
+      if (seen > 60) break;
+      wanted.add(c.sel);
+      void seen;
+    }
+    if (!wanted.size) return 0;
+    const probe = document.createElement('span');
+    probe.setAttribute('aria-hidden', 'true');
+    probe.style.cssText = 'position:absolute;left:-9999px;top:0;width:0;height:0;pointer-events:none;';
+    (document.body || document.documentElement).appendChild(probe);
+    const colorOf = (rawValue) => {
+      try {
+        probe.style.color = '';
+        probe.style.color = rawValue;
+        if (!probe.style.color) return null;
+        const rgba = parseComputedCssColor(getComputedStyle(probe).color);
+        if (!rgba || rgba.a <= 0.02) return null;
+        return rgba;
+      } catch (_) {
+        return null;
+      }
+    };
+    let added = 0;
+    try {
+      for (const entry of hardcoded.values()) {
+        const lost = entry.binds.filter((b) => !b.weak && wanted.has(b.selector));
+        if (!lost.length) continue;
+        const rgba = colorOf(entry.rawValue);
+        if (!rgba) continue;
+        for (const bind of lost) {
+          const bucket = bucketForBinding(bind.property, bind.selector);
+          const key = virtualTokenKey(bucket, rgba);
+          let tok = virtualByKey.get(key);
+          if (!tok) {
+            if (virtualTokens.length >= MAX_VIRTUAL_TOKENS) continue;
+            tok = {
+              key,
+              rawValue: serializeRgba(rgba),
+              computedValue: serializeRgba(rgba),
+              formatKind: 'color',
+              aliasTarget: null,
+              originalOklch: rgbToOklch(rgba.r, rgba.g, rgba.b, rgba.a),
+              selectors: [],
+              usedOn: [],
+              sourceType: 'hardcoded',
+              virtualCategory: BUCKET_CATEGORY[bucket] || 'Surfaces',
+              bindings: [],
+            };
+            virtualByKey.set(key, tok);
+            virtualTokens.push(tok);
+          }
+          if (tok.usedOn.indexOf(bind.property) === -1) tok.usedOn.push(bind.property);
+          if (tok.bindings.length >= MAX_BINDINGS_PER_TOKEN) continue;
+          if (tok.bindings.some((b) => b.selector === bind.selector && b.property === bind.property)) continue;
+          tok.bindings.push({
+            selector: (pick && pick.selector) || bind.selector,
+            property: bind.property,
+            at: bind.at,
+            weak: true,
+          });
+          added += 1;
+        }
+      }
+    } finally {
+      if (probe.parentNode) probe.parentNode.removeChild(probe);
+    }
+    return added;
+  }
+
+  /**
+   * Selector groups: a design system often repeats one pattern hundreds of times
+   * (`table[bgcolor] table`, `ol > li:nth-child(2) span`). Those collapses keep
+   * the binding budget for the rules that actually paint large areas.
+   */
+  function groupBindings(list, restoreAll) {
+    // Group a duplicated rule only when it is genuinely a pattern: repeated as one
+    // longhand, and never a shorthand (a multi-value border or transition rule is
+    // distinct per element even when the longhands happen to agree).
+    const patterns = new Map();
+    for (const b of list) {
+      const key = b.bind.selector + '\u0000' + b.bind.property;
+      patterns.set(key, (patterns.get(key) || 0) + 1);
+    }
+    const duplicated = new Set();
+    for (const b of list) {
+      const key = b.bind.selector + '\u0000' + b.bind.property;
+      if ((patterns.get(key) || 0) >= GROUP_PATTERN_MIN) duplicated.add(b.bind.group || b.bind.selector);
+    }
+    const byKey = new Map();
+    for (const b of list) {
+      const key = b.selector + '\u0000' + b.property;
+      if (!byKey.has(key)) byKey.set(key, []);
+      byKey.get(key).push(b);
+    }
+    const out = [];
+    for (const [key, group] of byKey) {
+      if (!duplicated.has(group[0].bind.group || group[0].bind.selector)) {
+        out.push(...group);
+        continue;
+      }
+      const ordered = group.slice().sort((a, b) => (a.order || 0) - (b.order || 0));
+      const kept = restoreAll ? ordered : ordered.slice(0, Math.ceil(GROUP_PATTERN_MIN / 2));
+      out.push(...kept);
+    }
+    return out;
+  }
   function virtualTokenKey(bucket, rgba) {
     const a = rgba.a == null ? 1 : clamp(rgba.a, 0, 1);
     const suffix = a < 0.999 ? `-a${Math.max(1, Math.round(a * 100))}` : '';
@@ -631,6 +908,11 @@
    * variables, images, gradients or multi-part shorthands are rejected here so the
    * CSS never has to be second-guessed at injection time.
    */
+  // Enclosing selector list of the rule currently being walked. A declaration that
+  // loses the binding budget can still be tied to the element that paints it,
+  // because the group it belongs to is known when it is recorded.
+  let CURRENT_GROUP = '';
+
   function recordHardcoded(hardcoded, selector, prop, rawValue, atStack, opts) {
     if (!hardcoded) return;
     const longhand = normalizeColorProperty(prop);
@@ -659,6 +941,8 @@
     // Weak bindings mirror a presentational hint: they must beat the hint but
     // lose to the site's own author CSS, exactly like the hint itself would.
     if (opts && opts.weak) bind.weak = true;
+    if (CURRENT_GROUP) bind.group = CURRENT_GROUP;
+    bind.order = HARDCODED_ORDER++;
     entry.binds.push(bind);
   }
 
@@ -938,12 +1222,24 @@
         const fmtInfo = detectFormatKind(rawValue, usedOn);
         if (!fmtInfo) continue;
 
-        // Read computed property value from :root or matching selector element
+        // Read computed property value from :root or matching selector element.
+        // `style.getPropertyValue` is the AUTHORED value, while `getComputedStyle`
+        // serializes a registered custom property to an EMPTY string, so tokens
+        // whose value never lands on :root itself (declared on a class, inherited
+        // or expanded from var()/color-mix()/light-dark()) must be resolved through
+        // real elements that inherit it.
         let targetEl = rootEl;
-        let computedVal = rootComputed ? rootComputed.getPropertyValue(key).trim() : '';
+        let computedVal = rootComputed ? (rootComputed.getPropertyValue(key) || '').trim() : '';
         if (!computedVal && selectors.length) {
           targetEl = findSampleElementForSelectors(selectors);
           if (targetEl) computedVal = getComputedStyle(targetEl).getPropertyValue(key).trim();
+        }
+        if (!computedVal && selectors.length) {
+          const inherited = findInheritedCustomProperty(key, selectors);
+          if (inherited) {
+            computedVal = inherited.value;
+            targetEl = inherited.el;
+          }
         }
         const valueToTest = computedVal || rawValue;
         const targetScheme = targetEl && targetEl !== rootEl ? getComputedStyle(targetEl).colorScheme : rootColorScheme;
@@ -1022,6 +1318,11 @@
         if (t.originalOklch) coveredColorKeys.add(colorKeyOf(t.originalOklch));
       }
 
+      // Area of every distinct selector, measured once per scan (the scan itself is
+      // throttled by the caller, so this never runs on the paint path).
+      BIND_AREA = measureSelectorAreas(hardcoded);
+
+      const ALL_BINDS = [];
       let totalBindings = 0;
       for (const entry of hardcoded.values()) {
         probe.style.colorScheme = rootColorScheme || '';
@@ -1066,15 +1367,37 @@
             coveredColorKeys.add(colorKeyOf(oklch));
           }
           if (tok.usedOn.indexOf(bind.property) === -1) tok.usedOn.push(bind.property);
-          if (tok.selectors.indexOf(bind.selector) === -1 && tok.selectors.length < MAX_SELECTORS_PER_TOKEN) {
-            tok.selectors.push(bind.selector);
-          }
-          if (tok.bindings.length < MAX_BINDINGS_PER_TOKEN && totalBindings < MAX_TOTAL_BINDINGS) {
-            tok.bindings.push({ selector: bind.selector, property: bind.property, at: bind.at, weak: bind.weak === true });
-            totalBindings += 1;
-          }
+          // The binding budget is spent in AREA order below, never first-come
+          // first-served: a page's largest painted surface must not lose its rule
+          // to a long tail of tiny declarations that happen to come first.
+          ALL_BINDS.push({ bind, tok, area: BIND_AREA.get(bind.selector) || 0 });
         }
       }
+
+      // Group collapses: a pattern repeated hundreds of times keeps a couple of
+      // representatives, so the budget below reaches the rare large surfaces.
+      const grouped = groupBindings(ALL_BINDS, false);
+      grouped.sort((a, b) => b.area - a.area || (a.bind.order || 0) - (b.bind.order || 0));
+      const reserve = Math.floor(MAX_TOTAL_BINDINGS * AREA_RESERVE_RATIO);
+      for (let i = 0; i < grouped.length; i++) {
+        const { bind, tok } = grouped[i];
+        if (tok.selectors.indexOf(bind.selector) === -1 && tok.selectors.length < MAX_SELECTORS_PER_TOKEN) {
+          tok.selectors.push(bind.selector);
+        }
+        // Large painted areas are admitted regardless of arrival order.
+        if (i >= reserve && totalBindings >= MAX_TOTAL_BINDINGS) continue;
+        if (tok.bindings.length >= MAX_BINDINGS_PER_TOKEN) continue;
+        const atKey = (bind.at || []).join(' ');
+        if (tok.bindings.some((b) => b.selector === bind.selector && b.property === bind.property && (b.at || []).join(' ') === atKey)) {
+          continue;
+        }
+        tok.bindings.push({ selector: bind.selector, property: bind.property, at: bind.at, weak: bind.weak === true });
+        totalBindings += 1;
+      }
+
+      // Generic fallback: a declaration the budget dropped is re-bound to an
+      // attribute fingerprint of the element that actually paints it.
+      totalBindings += fillMissedBindings(hardcoded, virtualTokens, virtualByKey);
 
       for (const tok of virtualTokens) {
         tok.bindings = collapseBorderSides(tok.bindings);

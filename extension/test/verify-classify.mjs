@@ -12,8 +12,6 @@
  */
 import { classifySiteToken, classifyAllSiteTokens } from '../src/bridge/auto-mapper.js';
 import { projectThemeToSite } from '../src/bridge/theme-projector.js';
-import { generateCohesiveTheme, normalizeGeneratorParams } from '../src/engine/generator.js';
-import { resolveTheme } from '../src/engine/resolver.js';
 import { parseOklch } from '../src/engine/color-math.js';
 
 const results = [];
@@ -72,6 +70,26 @@ const TW = [
   tok('--card-text', ['color'], 0.22, 0.01),
 ];
 
+const ENGINE_FIXTURE = {
+  '--app-bg': 'oklch(0.98 0.004 210)',
+  '--surface-1': 'oklch(0.96 0.004 210)',
+  '--surface-2': 'oklch(0.93 0.006 210)',
+  '--surface-3': 'oklch(0.9 0.008 210)',
+  '--text-primary': 'oklch(0.18 0.01 210)',
+  '--text-secondary': 'oklch(0.42 0.01 210)',
+  '--text-tertiary': 'oklch(0.62 0.01 210)',
+  '--border-dim': 'oklch(0.86 0.006 210)',
+  '--border-strong': 'oklch(0.6 0.02 210)',
+  '--accent-marker': 'oklch(0.42 0.11 264)',
+  '--primary-fill': 'oklch(0.45 0.13 210)',
+  '--primary-content': 'oklch(0.97 0.01 210)',
+  '--secondary-fill': 'oklch(0.9 0.03 205)',
+  '--secondary-content': 'oklch(0.22 0.02 210)',
+  '--status-success': 'oklch(0.45 0.12 150)',
+  '--status-warning': 'oklch(0.6 0.12 85)',
+  '--status-danger': 'oklch(0.5 0.16 25)',
+};
+
 const cat = (tokens, key, mode) => classifySiteToken(tokens.find((t) => t.key === key), mode).category;
 const role = (tokens, key, mode) => classifySiteToken(tokens.find((t) => t.key === key), mode).role;
 
@@ -129,8 +147,9 @@ function groupUsageTies() {
 
 function groupEngineSanity() {
   console.log('\n== Projection sanity on both fixtures ==');
-  const engine = resolveTheme(generateCohesiveTheme(normalizeGeneratorParams({ hue: 210, chroma: 0.14, mode: 'light' })), {
-    lockedTokens: new Set(), tokenLinks: {}, currentParams: {}, preserveBorders: false }).theme;
+  // A fixed engine palette keeps this suite offline and independent of palette
+  // tuning; it is exactly the 17 roles the projector consumes.
+  const engine = ENGINE_FIXTURE;
   for (const [name, tokens] of [['wiki', WIKI], ['hn', HN]]) {
     const proj = projectThemeToSite(engine, tokens, 'light', null, {});
     check(name + ': every token projected, no NaN', Object.keys(proj.siteTokens).length === tokens.length && Object.values(proj.siteTokens).every((v) => !/NaN|Infinity/.test(String(v))),

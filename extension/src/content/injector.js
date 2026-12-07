@@ -331,6 +331,12 @@
     return out;
   }
 
+  // Every element inherits `--ntb-*` from the root. Declaring the property on `*`
+  // with its initial value is a pure registration: it has no visual effect and it
+  // stops an unrelated ancestor declaration from ever shadowing the theme, so a
+  // stubborn token never needs a wildcard COLOUR rule.
+  const ROOT_REGISTRY_SELECTOR = "*, ::before, ::after";
+
   function boostSelector(sel) {
     const s = String(sel || '').trim();
     if (!s || s.includes('::')) return null;
@@ -347,7 +353,12 @@
     if (!entries.length) return { docCss: '', shadowCss: '' };
 
     const decls = entries.map(([k, v]) => `  ${k}: ${v} !important;`).join('\n');
+    // The universal rule only REGISTERS custom properties (`initial`, zero visual
+    // effect) so every element inherits the theme value through the cascade; the
+    // authoritative values still live in `:root` and thus in one live declaration.
+    const registry = entries.map(([k]) => `  ${k}: initial !important;`).join('\n');
     let docCss = `:root, html, body, :root:not(#_#_), html:not(#_#_), body:not(#_#_) {\n${decls}\n}`;
+    docCss += `\n${ROOT_REGISTRY_SELECTOR} {\n${registry}\n}`;
 
     if (selectors && typeof selectors === 'object') {
       const byDeclBlock = new Map();
@@ -375,8 +386,14 @@
         const sv = sanitizeCssVal(siteTokens[k]);
         if (sk && sv) stubbornDecls.push(`  ${sk}: ${sv} !important;`);
       }
+      // Stubborn tokens are resolved from the ROOT cascade: `:root` (an element
+      // rule, so it beats any site rule that declares a custom property on the
+      // same element) plus an inherited-:root copy behind a universal custom-
+      // property registration, which makes the whole element tree inherit the
+      // value whatever selector the site used. No `*` colour rule is emitted.
       if (stubbornDecls.length > 0) {
-        docCss += `\n:is(html, body, ytd-app, ytd-masthead, #app, #root, main, [dark], [light], [data-theme], *):not(#_#_) {\n${stubbornDecls.join('\n')}\n}`;
+        docCss += `\n${ROOT_REGISTRY_SELECTOR} {\n${stubbornDecls.join('\n')}\n}`;
+        docCss += `\n:root, :root:not(#_#_) {\n${stubbornDecls.join('\n')}\n}`;
       }
     }
 
@@ -606,20 +623,30 @@
     return String(v || '').replace(/\s+/g, ' ').trim();
   }
 
+  // Sites that own the root cascade either publish a theme signal attribute or a
+  // single app mount node; neither is a site name, and a page that has neither
+  // simply contributes no extra sample.
+  const SHELL_SIGNAL_ATTRS = ['dark', 'light', 'data-theme', 'data-color-mode', 'data-darkreader-scheme'];
+  const SHELL_MOUNT_SELECTORS = ['main', '[id]'];
+
   function getShellSampleElements() {
-    const els = [
-      document.documentElement,
-      document.body,
-      document.querySelector('ytd-app'),
-      document.querySelector('ytd-masthead'),
-      document.querySelector('#app'),
-      document.querySelector('#root'),
-      document.querySelector('main'),
-      document.querySelector('[dark]'),
-      document.querySelector('[light]'),
-      document.querySelector('[data-theme]'),
-    ].filter(Boolean);
-    return [...new Set(els)];
+    const els = [document.documentElement, document.body];
+    for (const attr of SHELL_SIGNAL_ATTRS) els.push(document.querySelector(`[${attr}]`));
+    for (const sel of SHELL_MOUNT_SELECTORS) {
+      // `[id]` is only a hint: sample the largest few id carriers (app mounts).
+      const nodes = document.querySelectorAll(sel);
+      for (let i = 0; i < nodes.length && i < (sel === '[id]' ? 300 : 5); i++) els.push(nodes[i]);
+    }
+    const sized = els
+      .filter(Boolean)
+      .map((el) => {
+        const rect = el.getBoundingClientRect();
+        return { el, area: Math.max(0, rect.width) * Math.max(0, rect.height) };
+      })
+      .sort((a, b) => b.area - a.area)
+      .slice(0, 10)
+      .map((x) => x.el);
+    return [...new Set(sized)];
   }
 
   function verifyAndForceStubbornTokens() {

@@ -151,3 +151,12 @@ bilal raised an advanced feature idea: inspecting an element selects the color t
 - Multi-token category scaling: when a category has many site variables, for example 12 gray surface tokens, proposed default is spreading them smoothly across the generated lightness ramp based on original lightness, with manual slot pinning or override anytime. Awaiting confirmation.
 - Custom user-created category names: whether the 6 core engine categories plus Uncategorized are enough for V1, or whether users should also be able to create custom category names such as "Sidebar" or "Video Player".
 - Build phasing: whether Hover Inspector ships inside Phase 1 or immediately after core V1 is working.
+
+## Primacy and coverage (GitHub / HN / LessWrong audit)
+
+- Scanning stays unlimited: every CSS colour variable is still scanned and listed. Primacy changes only what the site-token list shows by default.
+- Primacy signal: a bounded painted-colour census (`rankByPaint` in `scanner.js`, at most 2,500 visible elements) ranks each token by paint area and ink hits. It records measurements only; no colour is dropped or recoloured.
+- Default list view: tokens that paint nothing on the visible page are hidden, and each shared colour is shown once (`sameColorAs` followers hidden). Search lifts the filter. "Show all" reveals everything. This is a UI default, not a scan cap.
+- Coverage definition (`audit-scan-coverage.mjs`): a painted element is covered when it matches a binding for that property, or when its text colour is inherited from a bound ancestor with no redeclaration in between. Inherited colour is themed through that ancestor, so it is not counted as uncovered.
+- Measured on GitHub `microsoft/vscode`: 1,548 real variables, 499 used on painted surfaces, 411 distinct RGB values, 99.7% of painted area covered by a real variable, 0.3% uncovered. Scan cost about 840-910 ms, of which the census is about 55-63 ms.
+- Engine surface-ladder spacing (`PALETTE_SPEC` surface steps) is unchanged. Near-identical surface pairs come from that ladder; changing it needs visual review first.
